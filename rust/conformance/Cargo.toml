@@ -1,0 +1,14 @@
+[package]
+name = "knobly-conformance"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "The Rust binding's conformance adapter: answers the shared driver (conformance/driver/run.py)"
+
+[[bin]]
+name = "knobly-adapter"
+path = "src/main.rs"
+
+[dependencies]
+knobly = { path = ".." }
+serde_json = { version = "1", features = ["preserve_order"] }
