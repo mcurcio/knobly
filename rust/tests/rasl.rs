@@ -195,7 +195,7 @@ fn the_split_fixtures_sinks_take_their_include_blocks_values_and_the_override_ho
     assert_eq!(overridden.graph().edges().len(), 2);
     let leds_target = overridden
         .block()
-        .walk(|_| true)
+        .walk()
         .find(|d| d.name() == "target")
         .unwrap();
     let origin = leds_target.values()[0].origin();

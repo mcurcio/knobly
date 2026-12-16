@@ -1,3 +1,5 @@
+#![doc = include_str!("../README.md")]
+//!
 //! knobly, a configuration language: parse a text, load a config's files and render the tree a program reads.
 //!
 //! The layers (spec/README.md): [`syntax`] parses one text into tokens and a lossless tree; [`written`] loads the

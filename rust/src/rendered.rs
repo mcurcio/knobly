@@ -272,8 +272,12 @@ impl RenderedBlock {
             .filter(|d| name.is_none_or(|n| d.name() == n))
             .collect()
     }
+    /// Every directive at any depth, depth first.
+    pub fn walk(&self) -> Walk<'static> {
+        self.walk_with(|_| true)
+    }
     /// Every directive at any depth, depth first, entering a directive's block only when `descend` accepts it.
-    pub fn walk<'a>(&self, descend: impl Fn(&Directive) -> bool + 'a) -> Walk<'a> {
+    pub fn walk_with<'a>(&self, descend: impl Fn(&Directive) -> bool + 'a) -> Walk<'a> {
         Walk {
             r: self.r.clone(),
             stack: vec![(self.id, 0)],
@@ -597,7 +601,7 @@ fn diff(
         r: before.clone(),
         id: 0,
     };
-    for d in before_block.walk(|d| is.by_text.contains_key(was.text(d.id))) {
+    for d in before_block.walk_with(|d| is.by_text.contains_key(was.text(d.id))) {
         let address = was.of[d.id].clone().unwrap();
         if is.by_text.contains_key(&address.text) {
             continue;
@@ -612,7 +616,7 @@ fn diff(
         r: after.clone(),
         id: 0,
     };
-    for d in after_block.walk(|d| was.by_text.contains_key(is.text(d.id))) {
+    for d in after_block.walk_with(|d| was.by_text.contains_key(is.text(d.id))) {
         let address = is.of[d.id].clone().unwrap();
         match was.by_text.get(&address.text) {
             None => changes.push(Change::Added { address, after: d }),
