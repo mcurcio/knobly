@@ -16,7 +16,11 @@ pub struct Diagnostic {
 impl Diagnostic {
     /// A diagnostic from its parts; its severity is its code's.
     pub fn new(code: DiagnosticCode, message: impl Into<String>, span: SourceSpan) -> Self {
-        Diagnostic { code, message: message.into(), span }
+        Diagnostic {
+            code,
+            message: message.into(),
+            span,
+        }
     }
     /// Its code.
     pub fn code(&self) -> DiagnosticCode {

@@ -5,20 +5,22 @@
 
 use std::fmt;
 
-use crate::shared::LocatedDiagnostic;
 use crate::diagnostic::Diagnostic;
+use crate::shared::LocatedDiagnostic;
 
 /// A reader was given a value of the wrong kind or spelling, or a program called `error(...)`: one located
 /// diagnostic.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiagnosticError {
-    pub(crate) diagnostic: LocatedDiagnostic,
+    pub(crate) diagnostic: Box<LocatedDiagnostic>,
 }
 
 impl DiagnosticError {
     /// The error from its diagnostic.
     pub fn new(diagnostic: LocatedDiagnostic) -> Self {
-        DiagnosticError { diagnostic }
+        DiagnosticError {
+            diagnostic: Box::new(diagnostic),
+        }
     }
     /// What went wrong, and where.
     pub fn diagnostic(&self) -> &LocatedDiagnostic {
@@ -36,7 +38,10 @@ pub struct ReadError {
 impl ReadError {
     /// The error from its message and paths.
     pub fn new(message: impl Into<String>, paths: Vec<String>) -> Self {
-        ReadError { message: message.into(), paths }
+        ReadError {
+            message: message.into(),
+            paths,
+        }
     }
     /// The paths that could not be read.
     pub fn paths(&self) -> &[String] {

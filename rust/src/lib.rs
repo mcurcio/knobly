@@ -7,9 +7,15 @@
 pub mod api;
 mod diagnostic;
 pub mod error;
+pub mod extensions;
+pub mod files;
+pub mod io;
 mod position;
+pub mod rendered;
+mod rules;
 pub mod shared;
 pub mod syntax;
+pub mod written;
 
 pub use api::*;
 pub use diagnostic::Diagnostic;

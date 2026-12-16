@@ -45,14 +45,21 @@ pub(crate) fn lex(text: &str) -> Vec<RawToken> {
         } else {
             Tk::from_index(kind as usize)
         };
-        tokens.push(RawToken { kind, start: at, end });
+        tokens.push(RawToken {
+            kind,
+            start: at,
+            end,
+        });
         at = end;
     }
     tokens
 }
 
 fn is_value(kind: Tk) -> bool {
-    matches!(kind, Tk::Word | Tk::AtWord | Tk::Integer | Tk::DigitWord | Tk::String | Tk::Variable)
+    matches!(
+        kind,
+        Tk::Word | Tk::AtWord | Tk::Integer | Tk::DigitWord | Tk::String | Tk::Variable
+    )
 }
 
 fn is_slice_name(kind: Tk) -> bool {
@@ -61,6 +68,15 @@ fn is_slice_name(kind: Tk) -> bool {
 
 /// Spec 2.4: the code of a syntax error at token `at` in the statement starting at token `start`; the first rule
 /// that applies wins.
+pub(crate) fn classify_pub(
+    tokens: &[RawToken],
+    at: usize,
+    start: usize,
+    in_block: bool,
+) -> DiagnosticCode {
+    classify(tokens, at, start, in_block)
+}
+
 fn classify(tokens: &[RawToken], at: usize, start: usize, in_block: bool) -> DiagnosticCode {
     let mut brackets: Vec<bool> = Vec::new(); // per open '[': whether it opens a slice
     let mut braces = 0i32;
@@ -80,10 +96,18 @@ fn classify(tokens: &[RawToken], at: usize, start: usize, in_block: bool) -> Dia
         }
     }
     let end_of_text = at >= tokens.len();
-    let kind = if end_of_text { Tk::EndOfText } else { tokens[at].kind };
+    let kind = if end_of_text {
+        Tk::EndOfText
+    } else {
+        tokens[at].kind
+    };
     let in_bracket = !brackets.is_empty();
     let in_slice = in_bracket && *brackets.last().unwrap();
-    let before = if at > 0 { tokens[at - 1].kind } else { Tk::EndOfText };
+    let before = if at > 0 {
+        tokens[at - 1].kind
+    } else {
+        Tk::EndOfText
+    };
     if kind == Tk::BadChar || (kind == Tk::Bom && at > 0) {
         return DiagnosticCode::UnexpectedCharacter;
     }
@@ -119,9 +143,13 @@ fn classify(tokens: &[RawToken], at: usize, start: usize, in_block: bool) -> Dia
 fn tilde_hint(text: &str) -> String {
     fn whole_number(part: &str) -> bool {
         let part = part.strip_prefix('-').unwrap_or(part);
-        !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) && (part.len() == 1 || !part.starts_with('0'))
+        !part.is_empty()
+            && part.bytes().all(|b| b.is_ascii_digit())
+            && (part.len() == 1 || !part.starts_with('0'))
     }
-    let Some(colon) = text.find(':') else { return String::new() };
+    let Some(colon) = text.find(':') else {
+        return String::new();
+    };
     let (start, end) = (&text[..colon], &text[colon + 1..]);
     if !whole_number(start) || !(end.is_empty() || whole_number(end)) {
         return String::new();
@@ -159,7 +187,11 @@ struct Level {
 
 impl Default for Level {
     fn default() -> Self {
-        Level { open_directive: NPOS, failed: NPOS, discarded: false }
+        Level {
+            open_directive: NPOS,
+            failed: NPOS,
+            discarded: false,
+        }
     }
 }
 
@@ -210,12 +242,30 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Runs an entry rule other than the document's inside a document node; true when it matched. The node closes
+    /// only when the rule matched with no diagnostic.
+    pub(crate) fn run_entry(&mut self, rule: Entry) -> bool {
+        self.open_node(NodeKind::Document);
+        let done = self.run(rule);
+        if done && self.diagnostics.is_empty() && self.too_deep == NPOS {
+            self.close_node();
+        }
+        done
+    }
+
     /// The tree and the diagnostics, after the rule ran. When the nesting guard ended the parse, no tree and E2010
     /// alone, on the '{' or '[' that opened nesting level MAX_NESTING + 1 (spec 2.5).
     pub(crate) fn finish(self) -> (Option<RawNode>, Vec<RawDiagnostic>) {
         if self.too_deep != NPOS {
             let code = DiagnosticCode::NestingTooDeep;
-            return (None, vec![RawDiagnostic { code, at: self.too_deep, message: describe(code, None) }]);
+            return (
+                None,
+                vec![RawDiagnostic {
+                    code,
+                    at: self.too_deep,
+                    message: describe(code, None),
+                }],
+            );
         }
         (self.root, self.diagnostics)
     }
@@ -238,7 +288,11 @@ impl<'a> Parser<'a> {
         }
         self.in_error = true;
         let here = *self.levels.last().unwrap();
-        let start = if here.open_directive != NPOS { here.open_directive } else { self.pos };
+        let start = if here.open_directive != NPOS {
+            here.open_directive
+        } else {
+            self.pos
+        };
         let code = classify(self.tokens, at, start, self.levels.len() > 1);
         let mut what = String::from("end of input");
         if at < self.tokens.len() {
@@ -248,7 +302,11 @@ impl<'a> Parser<'a> {
                 what += &tilde_hint(offending);
             }
         }
-        self.diagnostics.push(RawDiagnostic { code, at, message: describe(code, Some(&what)) });
+        self.diagnostics.push(RawDiagnostic {
+            code,
+            at,
+            message: describe(code, Some(&what)),
+        });
     }
 
     /// Spec 3.2: skip to the end of the bad statement, its ';' outside brackets and braces or a whole block it
@@ -256,8 +314,16 @@ impl<'a> Parser<'a> {
     /// The skipped tokens (and a dropped directive's) become one error node.
     fn skip(&mut self) {
         let here = self.levels.last_mut().unwrap();
-        let start = if here.failed != NPOS { here.failed } else { self.pos };
-        let error_start = if here.failed != NPOS && here.discarded { here.failed } else { self.pos };
+        let start = if here.failed != NPOS {
+            here.failed
+        } else {
+            self.pos
+        };
+        let error_start = if here.failed != NPOS && here.discarded {
+            here.failed
+        } else {
+            self.pos
+        };
         here.failed = NPOS;
         let in_block = self.levels.len() > 1;
         let mut brackets = 0i32;
@@ -291,14 +357,20 @@ impl<'a> Parser<'a> {
                 Tk::Rbrace => braces -= 1,
                 _ => {}
             }
-            if (kind == Tk::Rbrace && braces == 0 && brackets == 0) || (kind == Tk::Semi && brackets == 0 && braces == 0)
+            if (kind == Tk::Rbrace && braces == 0 && brackets == 0)
+                || (kind == Tk::Semi && brackets == 0 && braces == 0)
             {
                 self.in_error = false;
                 break;
             }
         }
         if self.pos > error_start {
-            self.attach(RawNode { kind: NodeKind::Error, start: error_start, end: self.pos, children: Vec::new() });
+            self.attach(RawNode {
+                kind: NodeKind::Error,
+                start: error_start,
+                end: self.pos,
+                children: Vec::new(),
+            });
         }
     }
 }
@@ -348,7 +420,12 @@ impl Hooks for Parser<'_> {
     }
 
     fn open_node(&mut self, kind: NodeKind) {
-        self.open.push(RawNode { kind, start: self.pos, end: self.pos, children: Vec::new() });
+        self.open.push(RawNode {
+            kind,
+            start: self.pos,
+            end: self.pos,
+            children: Vec::new(),
+        });
         if kind == NodeKind::Directive {
             self.levels.last_mut().unwrap().open_directive = self.pos;
         } else if kind == NodeKind::Block {

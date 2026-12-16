@@ -14,7 +14,11 @@ pub struct SourcePosition {
 impl SourcePosition {
     /// A position from its parts.
     pub const fn new(offset: usize, line: usize, column: usize) -> Self {
-        SourcePosition { offset, line, column }
+        SourcePosition {
+            offset,
+            line,
+            column,
+        }
     }
     /// The byte offset from the start of the text.
     pub const fn offset(&self) -> usize {

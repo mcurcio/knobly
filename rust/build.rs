@@ -10,8 +10,14 @@ fn run(python: &str, args: &[&str]) {
     let status = Command::new(python)
         .args(args)
         .status()
-        .unwrap_or_else(|e| panic!("knobly build: cannot run {python}: {e} (set KNOBLY_PYTHON to a Python 3.9+)"));
-    assert!(status.success(), "knobly build: {python} {} failed", args.join(" "));
+        .unwrap_or_else(|e| {
+            panic!("knobly build: cannot run {python}: {e} (set KNOBLY_PYTHON to a Python 3.9+)")
+        });
+    assert!(
+        status.success(),
+        "knobly build: {python} {} failed",
+        args.join(" ")
+    );
 }
 
 fn main() {
@@ -22,9 +28,19 @@ fn main() {
     let api = out.join("api.rs");
     run(
         &python,
-        &[repo.join("tools/parser/gen.py").to_str().unwrap(), "rust", parser.to_str().unwrap()],
+        &[
+            repo.join("tools/parser/gen.py").to_str().unwrap(),
+            "rust",
+            parser.to_str().unwrap(),
+        ],
     );
-    run(&python, &[repo.join("tools/api/emit_rust.py").to_str().unwrap(), api.to_str().unwrap()]);
+    run(
+        &python,
+        &[
+            repo.join("tools/api/emit_rust.py").to_str().unwrap(),
+            api.to_str().unwrap(),
+        ],
+    );
     for input in [
         "grammar/Knobly.g4",
         "grammar/highlight.json",

@@ -117,7 +117,10 @@ impl Syntax {
         self.check(range);
         let at = |i: usize| match self.tokens.get(i) {
             Some(t) => t.span.start(),
-            None => self.tokens.last().map_or(SourcePosition::default(), |t| t.span.end()),
+            None => self
+                .tokens
+                .last()
+                .map_or(SourcePosition::default(), |t| t.span.end()),
         };
         let start = at(range.start);
         if range.start == range.end {
@@ -131,7 +134,10 @@ impl Syntax {
     /// As for `span_of`.
     pub fn text_of(&self, range: TokenRange) -> String {
         self.check(range);
-        self.tokens[range.start..range.end].iter().map(|t| t.text.as_str()).collect()
+        self.tokens[range.start..range.end]
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect()
     }
 
     fn check(&self, range: TokenRange) {
@@ -162,7 +168,11 @@ fn token_positions(text: &str, tokens: &[RawToken]) -> Vec<SourcePosition> {
     let mut line = 0;
     let mut line_start = 0;
     for token in tokens {
-        positions.push(SourcePosition::new(token.start, line, token.start - line_start));
+        positions.push(SourcePosition::new(
+            token.start,
+            line,
+            token.start - line_start,
+        ));
         for (i, &b) in bytes[token.start..token.end].iter().enumerate() {
             if b == b'\n' {
                 line += 1;
@@ -170,7 +180,11 @@ fn token_positions(text: &str, tokens: &[RawToken]) -> Vec<SourcePosition> {
             }
         }
     }
-    positions.push(SourcePosition::new(text.len(), line, text.len() - line_start));
+    positions.push(SourcePosition::new(
+        text.len(),
+        line,
+        text.len() - line_start,
+    ));
     positions
 }
 
@@ -182,13 +196,13 @@ fn to_node(raw: RawNode) -> Node {
     }
 }
 
-/// Parses one text with an entry rule: its tokens, its tree (absent when the nesting guard ended the parse) and its
-/// diagnostics.
-pub(crate) fn parse_entry(text: &str, entry: Entry) -> (Vec<Token>, Option<Node>, Vec<Diagnostic>) {
-    let raw_tokens = parse::lex(text);
-    let positions = token_positions(text, &raw_tokens);
-    let count = raw_tokens.len();
-    let tokens: Vec<Token> = raw_tokens
+/// The start of each token, then the end of the text.
+pub(crate) fn positions_of(text: &str, tokens: &[RawToken]) -> Vec<SourcePosition> {
+    token_positions(text, tokens)
+}
+
+fn tokens_of(text: &str, raw_tokens: &[RawToken], positions: &[SourcePosition]) -> Vec<Token> {
+    raw_tokens
         .iter()
         .enumerate()
         .map(|(i, raw)| Token {
@@ -196,33 +210,100 @@ pub(crate) fn parse_entry(text: &str, entry: Entry) -> (Vec<Token>, Option<Node>
             text: text[raw.start..raw.end].to_string(),
             span: SourceSpan::new(positions[i], positions[i + 1]),
         })
-        .collect();
-    let mut parser = Parser::new(text, &raw_tokens);
-    parser.run(entry);
-    let (root, raw_diagnostics) = parser.finish();
-    let diagnostics = raw_diagnostics
-        .into_iter()
-        .map(|raw| {
-            let end = if raw.at < count { raw.at + 1 } else { count };
-            Diagnostic::new(raw.code, raw.message, SourceSpan::new(positions[raw.at], positions[end]))
-        })
-        .collect();
-    (tokens, root.map(to_node), diagnostics)
+        .collect()
+}
+
+pub(crate) fn make_node(kind: NodeKind, start: usize, end: usize, children: Vec<Node>) -> Node {
+    Node {
+        kind,
+        range: TokenRange::new(start, end),
+        children,
+    }
+}
+
+pub(crate) fn set_range(node: &mut Node, range: TokenRange) {
+    node.range = range;
+}
+
+pub(crate) fn make_syntax(tokens: Vec<Token>, root: Node, diagnostics: Vec<Diagnostic>) -> Syntax {
+    Syntax {
+        tokens,
+        root,
+        diagnostics,
+    }
+}
+
+/// Parses one text with an entry rule other than the document's: its tokens, the document node holding what the
+/// rule built (absent when the rule failed or the nesting guard ended it), and its raw diagnostics (code, token
+/// index, message).
+#[allow(clippy::type_complexity)]
+pub(crate) fn parse_entry_raw(
+    text: &str,
+    raw_tokens: &[RawToken],
+    entry: Entry,
+) -> (
+    Vec<Token>,
+    Option<Node>,
+    Vec<(crate::api::DiagnosticCode, usize, String)>,
+) {
+    let positions = token_positions(text, raw_tokens);
+    let tokens = tokens_of(text, raw_tokens, &positions);
+    let mut parser = Parser::new(text, raw_tokens);
+    let done = parser.run_entry(entry);
+    let (root, diagnostics) = parser.finish();
+    let root = if done && diagnostics.is_empty() {
+        root
+    } else {
+        None
+    };
+    (
+        tokens,
+        root.map(to_node),
+        diagnostics
+            .into_iter()
+            .map(|d| (d.code, d.at, d.message))
+            .collect(),
+    )
 }
 
 /// Parses one text. Pure and total: it never fails for any input and reads no file; problems are reported in the
 /// syntax's diagnostics, and the tree still covers every token.
 pub fn parse(text: &str) -> Syntax {
-    let (tokens, root, diagnostics) = parse_entry(text, Entry::Document);
+    let raw_tokens = parse::lex(text);
+    let positions = token_positions(text, &raw_tokens);
+    let tokens = tokens_of(text, &raw_tokens, &positions);
     let count = tokens.len();
+    let mut parser = Parser::new(text, &raw_tokens);
+    parser.run(Entry::Document);
+    let (root, raw_diagnostics) = parser.finish();
+    let diagnostics = raw_diagnostics
+        .into_iter()
+        .map(|raw| {
+            let end = if raw.at < count { raw.at + 1 } else { count };
+            Diagnostic::new(
+                raw.code,
+                raw.message,
+                SourceSpan::new(positions[raw.at], positions[end]),
+            )
+        })
+        .collect();
+    let root = root.map(to_node);
     // Nesting past the limit leaves no tree: the whole text is one error node, and its one diagnostic E2010.
     let mut root = root.unwrap_or_else(|| Node {
         kind: NodeKind::Document,
         range: TokenRange::new(0, count),
-        children: vec![Node { kind: NodeKind::Error, range: TokenRange::new(0, count), children: Vec::new() }],
+        children: vec![Node {
+            kind: NodeKind::Error,
+            range: TokenRange::new(0, count),
+            children: Vec::new(),
+        }],
     });
     root.range = TokenRange::new(0, count);
-    Syntax { tokens, root, diagnostics }
+    Syntax {
+        tokens,
+        root,
+        diagnostics,
+    }
 }
 
 impl fmt::Display for Token {

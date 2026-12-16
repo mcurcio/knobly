@@ -18,7 +18,10 @@ pub struct Place {
 impl Place {
     /// A place from its parts.
     pub fn new(resolved_path: impl Into<String>, span: SourceSpan) -> Self {
-        Place { resolved_path: resolved_path.into(), span }
+        Place {
+            resolved_path: resolved_path.into(),
+            span,
+        }
     }
     /// Always `PlaceKind::File`.
     pub fn kind(&self) -> PlaceKind {
@@ -50,7 +53,9 @@ pub struct Override {
 impl Override {
     /// An override of a variable (named without its '$').
     pub fn new(variable: impl Into<String>) -> Self {
-        Override { variable: variable.into() }
+        Override {
+            variable: variable.into(),
+        }
     }
     /// Always `PlaceKind::Override`.
     pub fn kind(&self) -> PlaceKind {
@@ -80,7 +85,11 @@ pub struct Step {
 impl Step {
     /// A step from its parts.
     pub fn new(kind: StepKind, name: impl Into<String>, place: Place) -> Self {
-        Step { kind, name: name.into(), place }
+        Step {
+            kind,
+            name: name.into(),
+            place,
+        }
     }
     /// What kind of step.
     pub fn kind(&self) -> StepKind {
@@ -197,15 +206,13 @@ impl ProgramCode {
     }
 }
 
-/// Whether a text is a program code: '<namespace>/<name>', each part a letter then letters, digits, '-' or '_'.
+/// Whether a text is a program code (the program code pattern): '<namespace>/<name>', both parts non-empty, no
+/// whitespace (Unicode White_Space), the namespace without '/'.
 pub fn is_program_code(text: &str) -> bool {
-    fn part(p: &str) -> bool {
-        let mut chars = p.chars();
-        matches!(chars.next(), Some(c) if c.is_ascii_alphabetic())
-            && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    }
     match text.split_once('/') {
-        Some((ns, name)) => part(ns) && part(name),
+        Some((ns, name)) => {
+            !ns.is_empty() && !name.is_empty() && !text.chars().any(char::is_whitespace)
+        }
         None => false,
     }
 }
@@ -246,7 +253,12 @@ pub struct LocatedDiagnostic {
 impl LocatedDiagnostic {
     /// A located diagnostic from its parts.
     pub fn new(code: Code, message: impl Into<String>, place: Place, via: Vec<Step>) -> Self {
-        LocatedDiagnostic { code, message: message.into(), place, via }
+        LocatedDiagnostic {
+            code,
+            message: message.into(),
+            place,
+            via,
+        }
     }
     /// A diagnostic code, or the program's own code.
     pub fn code(&self) -> &Code {
@@ -290,7 +302,9 @@ pub struct Diagnostics {
 impl Diagnostics {
     /// A collection holding `initial`, in order.
     pub fn new(initial: impl IntoIterator<Item = LocatedDiagnostic>) -> Self {
-        Diagnostics { items: RefCell::new(initial.into_iter().collect()) }
+        Diagnostics {
+            items: RefCell::new(initial.into_iter().collect()),
+        }
     }
     /// Appends one located diagnostic.
     pub fn add(&self, diagnostic: LocatedDiagnostic) {
@@ -298,7 +312,7 @@ impl Diagnostics {
     }
     /// Appends the diagnostic of a program's error at a locatable thing.
     pub fn report(&self, error: DiagnosticError) {
-        self.add(error.diagnostic);
+        self.add(*error.diagnostic);
     }
     /// How many it holds, warnings included.
     pub fn count(&self) -> usize {
@@ -306,7 +320,12 @@ impl Diagnostics {
     }
     /// The diagnostics whose severity is error, in the order added.
     pub fn errors(&self) -> Vec<LocatedDiagnostic> {
-        self.items.borrow().iter().filter(|d| d.severity() == Severity::Error).cloned().collect()
+        self.items
+            .borrow()
+            .iter()
+            .filter(|d| d.severity() == Severity::Error)
+            .cloned()
+            .collect()
     }
     /// Every diagnostic it holds, in the order added.
     pub fn to_vec(&self) -> Vec<LocatedDiagnostic> {
@@ -318,7 +337,7 @@ impl Diagnostics {
         match read() {
             Ok(v) => Ok(Some(v)),
             Err(Error::Diagnostic(e)) => {
-                self.add(e.diagnostic);
+                self.add(*e.diagnostic);
                 Ok(None)
             }
             Err(e) => Err(e),
