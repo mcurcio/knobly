@@ -96,8 +96,16 @@ pub fn render(graph: &DocumentGraph) -> Rendered {
     Rendered(Arc::new(data))
 }
 
-/// A key rule (spec 7.4): a directive's key among its siblings of the same name, or None.
-pub type KeyRule<'a> = &'a dyn Fn(&Directive) -> Option<String>;
+fn no_key(_: &Directive) -> Result<Option<String>, std::convert::Infallible> {
+    Ok(None)
+}
+
+fn no_failure<T>(r: Result<T, std::convert::Infallible>) -> T {
+    match r {
+        Ok(v) => v,
+        Err(never) => match never {},
+    }
+}
 
 fn program_error(origin: &DirectiveOrigin, message: &str, code: ProgramCode) -> DiagnosticError {
     DiagnosticError::new(LocatedDiagnostic::new(
@@ -136,9 +144,18 @@ impl Rendered {
     pub fn error(&self, message: &str, code: ProgramCode) -> DiagnosticError {
         program_error(&self.0.origin, message, code)
     }
-    /// Every directive's address under the key rule (none: every key is None), in walk order.
-    pub fn addresses(&self, key: Option<KeyRule<'_>>) -> Vec<(Directive, Address)> {
-        address_all(&self.0, key)
+    /// Every directive's address with no key rule (every key absent), in walk order.
+    pub fn addresses(&self) -> Vec<(Directive, Address)> {
+        no_failure(self.addresses_by(no_key))
+    }
+    /// Every directive's address under a key rule (spec 7.4), in walk order. The rule gives a directive's key among
+    /// its siblings of the same name, or None; it is called once per directive, parents first. A key rule may fail
+    /// (spec 7.3): its first failure is returned unchanged.
+    pub fn addresses_by<E>(
+        &self,
+        key: impl Fn(&Directive) -> Result<Option<String>, E>,
+    ) -> Result<Vec<(Directive, Address)>, E> {
+        Ok(address_all(&self.0, &key)?
             .into_iter()
             .map(|(id, a)| {
                 (
@@ -149,12 +166,21 @@ impl Rendered {
                     a,
                 )
             })
-            .collect()
+            .collect())
     }
-    /// What differs from this render to `after`, matched by address under the key rule (spec 7.6): removed and
-    /// unknown in this render's walk order, then added and changed in after's.
-    pub fn diff(&self, after: &Rendered, key: Option<KeyRule<'_>>) -> Vec<Change> {
-        diff(&self.0, &after.0, key)
+    /// What differs from this render to `after`, matched by address with no key rule (spec 7.6): removed and unknown
+    /// in this render's walk order, then added and changed in after's.
+    pub fn diff(&self, after: &Rendered) -> Vec<Change> {
+        no_failure(self.diff_by(after, no_key))
+    }
+    /// What differs from this render to `after`, matched by address under a key rule (spec 7.6); the rule's first
+    /// failure is returned unchanged.
+    pub fn diff_by<E>(
+        &self,
+        after: &Rendered,
+        key: impl Fn(&Directive) -> Result<Option<String>, E>,
+    ) -> Result<Vec<Change>, E> {
+        diff(&self.0, &after.0, &key)
     }
 }
 
@@ -448,7 +474,10 @@ fn make_address(parent: Option<&Address>, step: AddressStep) -> Address {
     Address { steps, text }
 }
 
-fn address_all(r: &Arc<RenderData>, key: Option<KeyRule<'_>>) -> Vec<(usize, Address)> {
+fn address_all<E>(
+    r: &Arc<RenderData>,
+    key: &dyn Fn(&Directive) -> Result<Option<String>, E>,
+) -> Result<Vec<(usize, Address)>, E> {
     struct Open {
         block: usize,
         next: usize,
@@ -470,7 +499,7 @@ fn address_all(r: &Arc<RenderData>, key: Option<KeyRule<'_>>) -> Vec<(usize, Add
         let id = r.blocks[top.block][top.next];
         top.next += 1;
         let node = &r.directives[id];
-        let key_text = key.and_then(|k| k(&Directive { r: r.clone(), id }));
+        let key_text = key(&Directive { r: r.clone(), id })?;
         let count = top
             .occurrences
             .entry((node.name.clone(), key_text.clone()))
@@ -491,7 +520,7 @@ fn address_all(r: &Arc<RenderData>, key: Option<KeyRule<'_>>) -> Vec<(usize, Add
             });
         }
     }
-    out
+    Ok(out)
 }
 
 // ---- diff
@@ -566,27 +595,30 @@ struct ByAddress {
 }
 
 impl ByAddress {
-    fn new(r: &Arc<RenderData>, key: Option<KeyRule<'_>>) -> Self {
+    fn new<E>(
+        r: &Arc<RenderData>,
+        key: &dyn Fn(&Directive) -> Result<Option<String>, E>,
+    ) -> Result<Self, E> {
         let mut of = vec![None; r.directives.len()];
         let mut by_text = HashMap::new();
-        for (id, address) in address_all(r, key) {
+        for (id, address) in address_all(r, key)? {
             by_text.insert(address.text.clone(), id);
             of[id] = Some(address);
         }
-        ByAddress { of, by_text }
+        Ok(ByAddress { of, by_text })
     }
     fn text(&self, id: usize) -> &str {
         &self.of[id].as_ref().unwrap().text
     }
 }
 
-fn diff(
+fn diff<E>(
     before: &Arc<RenderData>,
     after: &Arc<RenderData>,
-    key: Option<KeyRule<'_>>,
-) -> Vec<Change> {
-    let was = ByAddress::new(before, key);
-    let is = ByAddress::new(after, key);
+    key: &dyn Fn(&Directive) -> Result<Option<String>, E>,
+) -> Result<Vec<Change>, E> {
+    let was = ByAddress::new(before, key)?;
+    let is = ByAddress::new(after, key)?;
     let mut changes = Vec::new();
     let unreadable_after = |id: usize| -> bool {
         match before.directives[id].parent {
@@ -634,5 +666,5 @@ fn diff(
             }
         }
     }
-    changes
+    Ok(changes)
 }

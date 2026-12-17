@@ -103,8 +103,10 @@ def main(argv: List[str]) -> int:
     try:
         grammar = g4.read(GRAMMAR)
         plan, dfa = build(grammar)
-        text = cpp.render(plan, dfa)
-        rust_text = rust.render(plan, dfa)
+        # Each backend renders only when its output is asked for; --check renders both, so a backend that fails
+        # fails the check.
+        text = cpp.render(plan, dfa) if argv[0] != "rust" else ""
+        rust_text = rust.render(plan, dfa) if argv[0] != "cpp" else ""
         if argv == ["--check"]:
             annotations(grammar)
             refused = planted()

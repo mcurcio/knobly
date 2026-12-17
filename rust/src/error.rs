@@ -65,6 +65,7 @@ impl BadTextError {
 
 /// The expected outcomes: every error a call can return. Program bugs panic instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// A diagnostic error.
     Diagnostic(DiagnosticError),
@@ -141,14 +142,56 @@ impl From<BadTextError> for Error {
     }
 }
 
+/// A program bug (spec 2.8): a bad argument value a program could have checked. knobly panics with it as the payload
+/// (`std::panic::panic_any`), so a caller that catches the unwind tells the group apart by downcasting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MisuseError {
+    message: String,
+}
+
+/// A program bug (spec 2.8): an index or a span outside what it indexes. The panic payload, as [`MisuseError`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexOutOfRangeError {
+    message: String,
+}
+
+impl MisuseError {
+    /// What was wrong.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl IndexOutOfRangeError {
+    /// What was out of range.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl fmt::Display for MisuseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "misuse error: {}", self.message)
+    }
+}
+
+impl fmt::Display for IndexOutOfRangeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "index out of range: {}", self.message)
+    }
+}
+
+impl std::error::Error for MisuseError {}
+impl std::error::Error for IndexOutOfRangeError {}
+
 /// Panics with an index-out-of-range program bug.
 #[track_caller]
 pub(crate) fn index_out_of_range(message: String) -> ! {
-    panic!("index out of range: {message}")
+    std::panic::panic_any(IndexOutOfRangeError { message })
 }
 
 /// Panics with a misuse program bug.
 #[track_caller]
 pub(crate) fn misuse(message: String) -> ! {
-    panic!("misuse error: {message}")
+    std::panic::panic_any(MisuseError { message })
 }

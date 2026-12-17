@@ -114,7 +114,8 @@ fn check(name: &str, override_host: bool) {
     .unwrap();
     let second = render(&processor.load_with(&root_text, &overrides).unwrap());
     let changes: Vec<String> = first
-        .diff(&second, Some(&rasl_key))
+        .diff_by(&second, |d| Ok::<_, std::convert::Infallible>(rasl_key(d)))
+        .unwrap()
         .iter()
         .map(|c| format!("[\"{}\", {:?}]", c.kind(), c.address().to_string()))
         .collect();
@@ -143,7 +144,9 @@ fn the_split_fixtures_sinks_take_their_include_blocks_values_and_the_override_ho
         .unwrap()
         .to_string();
     let targets = |r: &Rendered| -> Vec<(String, String)> {
-        let addresses = r.addresses(Some(&rasl_key));
+        let addresses = r
+            .addresses_by(|d| Ok::<_, std::convert::Infallible>(rasl_key(d)))
+            .unwrap();
         addresses
             .iter()
             .filter(|(d, _)| d.name() == "target")

@@ -189,8 +189,21 @@ impl Processor {
 }
 
 /// Every bad name a program passes is a misuse error.
+/// Whether a text is a variable name (the variable name pattern): a $name without its $, an override name.
+pub fn is_variable_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Whether a text is one directive name (one word): an extension's name, a directive's new name.
+pub fn is_directive_name(name: &str) -> bool {
+    parse_entry(name, Entry::NameText)
+        .syntax
+        .diagnostics()
+        .is_empty()
+}
+
 fn check_variable_name(name: &str) {
-    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+    if !is_variable_name(name) {
         misuse(format!(
             "not a variable name (letters, digits and _): {}",
             crate::rules::quoted_for_message(name)
@@ -199,11 +212,7 @@ fn check_variable_name(name: &str) {
 }
 
 fn check_directive_name(name: &str) {
-    if !parse_entry(name, Entry::NameText)
-        .syntax
-        .diagnostics()
-        .is_empty()
-    {
+    if !is_directive_name(name) {
         misuse(format!(
             "not a directive name: {}",
             crate::rules::quoted_for_message(name)

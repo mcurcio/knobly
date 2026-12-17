@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use knobly::io::{memory_source, DocumentSource, Files, LoadContext, PortError};
-use knobly::rendered::{self, Directive, KeyRule, Rendered, RenderedBlock};
+use knobly::rendered::{self, Directive, Rendered, RenderedBlock};
 use knobly::shared::{
     Code, DirectiveOrigin, LocatedDiagnostic, Origin, Override, Place, PlaceOrOverride, Step,
 };
@@ -68,19 +68,15 @@ impl From<&str> for Failure {
 
 pub type Answer = Result<Value, Failure>;
 
-/// A program-bug panic's group: its message starts with the group's spec name and a colon.
-fn panic_group(message: &str) -> Option<&'static str> {
-    for group in [
-        "detached error",
-        "misuse error",
-        "index out of range",
-        "argument type error",
-    ] {
-        if message.starts_with(&format!("{group}:")) {
-            return Some(group);
-        }
+/// A program-bug panic's group, by the payload's type (spec 2.8: each group has its own type).
+fn panic_group(payload: &(dyn std::any::Any + Send)) -> Option<&'static str> {
+    if payload.is::<knobly::MisuseError>() {
+        Some("misuse error")
+    } else if payload.is::<knobly::IndexOutOfRangeError>() {
+        Some("index out of range")
+    } else {
+        None
     }
-    None
 }
 
 impl Adapter {
@@ -101,7 +97,7 @@ impl Adapter {
                     .cloned()
                     .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
                     .unwrap_or_else(|| "panic".to_string());
-                match panic_group(&message) {
+                match panic_group(payload.as_ref()) {
                     Some(group) => json!({"id": id, "thrown": {"group": group}}),
                     None => json!({"id": id, "fault": format!("panic: {message}")}),
                 }
@@ -254,6 +250,7 @@ fn thrown(e: &Error, a: &mut Adapter) -> Failure {
         Error::Read(r) => {
             body.insert("paths".into(), json!(r.paths()));
         }
+        _ => {}
     }
     Failure::Thrown(Value::Object(body))
 }
@@ -306,6 +303,14 @@ impl Extension for Throws {
             origin.via().to_vec(),
         ))
         .into())
+    }
+}
+
+/// The value of a result that cannot fail (the corpus's key rules are data, and never fail).
+fn infallible<T>(r: Result<T, std::convert::Infallible>) -> T {
+    match r {
+        Ok(v) => v,
+        Err(never) => match never {},
     }
 }
 
@@ -669,13 +674,12 @@ impl Adapter {
             _ => return Err(Failure::Thrown(json!({"group": "argument type error"}))),
         };
         let r = rendered::render(&g);
-        let rules = key_rules(request.get("key"))?;
-        let rule = rules
-            .as_ref()
-            .map(|rs| move |d: &Directive| apply_rules(rs, d));
-        let key: Option<KeyRule<'_>> = rule.as_ref().map(|f| f as KeyRule<'_>);
-        let addresses: std::collections::HashMap<Directive, rendered::Address> =
-            r.addresses(key).into_iter().collect();
+        let rules = key_rules(request.get("key"))?.unwrap_or_default();
+        let addresses: std::collections::HashMap<Directive, rendered::Address> = infallible(
+            r.addresses_by(|d| Ok::<_, std::convert::Infallible>(apply_rules(&rules, d))),
+        )
+        .into_iter()
+        .collect();
         let rid = self.keep(Obj::Rendered(r.clone()));
         let block = self.directives(&r.block(), &addresses);
         let unreadable = self.unreadable(r.unreadable());
@@ -686,13 +690,11 @@ impl Adapter {
     fn diff(&mut self, request: &Value) -> Answer {
         let before = self.rendered_of(str_arg(request, "before")?)?;
         let after = self.rendered_of(str_arg(request, "after")?)?;
-        let rules = key_rules(request.get("key"))?;
-        let rule = rules
-            .as_ref()
-            .map(|rs| move |d: &Directive| apply_rules(rs, d));
-        let key: Option<KeyRule<'_>> = rule.as_ref().map(|f| f as KeyRule<'_>);
-        let out: Vec<Value> = before
-            .diff(&after, key)
+        let rules = key_rules(request.get("key"))?.unwrap_or_default();
+        let changes = infallible(before.diff_by(&after, |d| {
+            Ok::<_, std::convert::Infallible>(apply_rules(&rules, d))
+        }));
+        let out: Vec<Value> = changes
             .iter()
             .map(|c| json!({"kind": c.kind().as_str(), "address": {"text": c.address().text(), "people": c.address().to_string()}}))
             .collect();

@@ -784,7 +784,7 @@ impl fmt::Debug for Expansion {
 #[derive(Clone)]
 enum ExpSource {
     Graph(Arc<GraphData>),
-    Detached(Arc<Vec<ExpNode>>),
+    Copied(Arc<Vec<ExpNode>>),
 }
 
 /// One value after expansion (spec 2.9): its kind, canonical text and origin, and the readers.
@@ -812,7 +812,7 @@ impl PartialEq for ExpandedValue {
         self.id == other.id
             && match (&self.src, &other.src) {
                 (ExpSource::Graph(a), ExpSource::Graph(b)) => Arc::ptr_eq(a, b),
-                (ExpSource::Detached(a), ExpSource::Detached(b)) => Arc::ptr_eq(a, b),
+                (ExpSource::Copied(a), ExpSource::Copied(b)) => Arc::ptr_eq(a, b),
                 _ => false,
             }
     }
@@ -839,7 +839,7 @@ impl ExpandedValue {
     }
 
     /// A value's subtree copied out of a binding being built, for an extension's use.
-    pub(crate) fn detached(exp: &[ExpNode], id: ExpId) -> Self {
+    pub(crate) fn copied_out(exp: &[ExpNode], id: ExpId) -> Self {
         let mut out: Vec<ExpNode> = Vec::new();
         fn copy(exp: &[ExpNode], id: ExpId, out: &mut Vec<ExpNode>) -> ExpId {
             let mut node = exp[id].clone();
@@ -849,7 +849,7 @@ impl ExpandedValue {
         }
         let root = copy(exp, id, &mut out);
         ExpandedValue {
-            src: ExpSource::Detached(Arc::new(out)),
+            src: ExpSource::Copied(Arc::new(out)),
             id: root,
         }
     }
@@ -857,7 +857,7 @@ impl ExpandedValue {
     fn node(&self) -> &ExpNode {
         match &self.src {
             ExpSource::Graph(g) => g.exp(self.id),
-            ExpSource::Detached(a) => &a[self.id],
+            ExpSource::Copied(a) => &a[self.id],
         }
     }
 
@@ -871,7 +871,7 @@ impl ExpandedValue {
     fn graph(&self, member: &str) -> &Arc<GraphData> {
         match &self.src {
             ExpSource::Graph(g) => g,
-            ExpSource::Detached(_) => misuse(format!(
+            ExpSource::Copied(_) => misuse(format!(
                 "{member}(): not available on a value given to an extension"
             )),
         }

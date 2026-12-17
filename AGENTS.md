@@ -61,6 +61,7 @@ corepack pnpm -C ts test
 (cd py && uv run pytest)                  # py/: also ruff check, ruff format --check, mypy
 cmake -S cpp -B build && cmake --build build && ctest --test-dir build   # cpp/
 (cd docs/site && uv run --locked mkdocs build --strict)                  # the user guide
+(cd rust && cargo test && cargo build --release --manifest-path conformance/Cargo.toml && python3 conformance/check.py)   # rust/
 ```
 
 `CONTRIBUTING.md` and each package README (`ts/`, `py/`, `cpp/`) give the full lists. CI
@@ -77,6 +78,7 @@ Pins:
 | Java | 11 or later (CI uses 21) | `tools/gen.sh` refuses older |
 | ANTLR | 4.13.2: the jar (sha256-pinned) and both runtimes | `tools/gen.sh`; `ts/package.json`; `py/pyproject.toml` |
 | C++ | C++20, CMake 3.24 or later; no dependencies beyond the standard library | `cpp/CMakeLists.txt` |
+| Rust | 1.97.0 in CI; the crate's minimum is `rust-version` (1.83), also tested in CI | `RUST_VERSION`, `RUST_MSRV` in `.github/workflows/ci.yml`; `rust/Cargo.toml` |
 | CI tools | exact versions of Node, Java, uv and bison | the `env` block of `.github/workflows/ci.yml` |
 
 Generated code is never committed (owner, 2026-10-23: "Don't commit the generated code, just

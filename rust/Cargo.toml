@@ -1,11 +1,13 @@
+# The conformance adapter is its own workspace (conformance/Cargo.toml): its JSON dependency needs a newer Rust than
+# this crate's rust-version, and this crate has no dependencies.
 [workspace]
-members = [".", "conformance"]
+exclude = ["conformance"]
 
 [package]
 name = "knobly"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.83"
 description = "knobly, a configuration language: parse, load and render config files"
 license = "MIT"
 repository = "https://github.com/mcurcio/knobly"

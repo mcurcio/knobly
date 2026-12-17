@@ -1189,7 +1189,7 @@ impl<'p> Walk<'p> {
         };
         let handles: Vec<ExpandedValue> = values
             .iter()
-            .map(|&v| ExpandedValue::detached(&self.binding.exp, v))
+            .map(|&v| ExpandedValue::copied_out(&self.binding.exp, v))
             .collect();
         let use_ = ExtensionUse::new(
             handles,

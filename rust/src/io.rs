@@ -74,7 +74,7 @@ struct MemorySource {
 impl DocumentSource for MemorySource {
     fn resolve(&self, spec: &str, context: &LoadContext) -> Result<Vec<String>, PortError> {
         let path = join(context.parent_path(), spec);
-        let files = self.files.read().unwrap();
+        let files = self.files.read().unwrap_or_else(|e| e.into_inner());
         if !has_glob(&path) {
             return Ok(if files.contains_key(&path) {
                 vec![path]
@@ -96,7 +96,7 @@ impl DocumentSource for MemorySource {
     fn read(&self, resolved_path: &str) -> Result<String, PortError> {
         self.files
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(resolved_path)
             .cloned()
             .ok_or_else(|| PortError(format!("no such file: {resolved_path}")))

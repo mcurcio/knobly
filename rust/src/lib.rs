@@ -21,5 +21,7 @@ pub mod written;
 
 pub use api::*;
 pub use diagnostic::Diagnostic;
-pub use error::{BadTextError, DiagnosticError, Error, ReadError};
+pub use error::{
+    BadTextError, DiagnosticError, Error, IndexOutOfRangeError, MisuseError, ReadError,
+};
 pub use position::{SourcePosition, SourceSpan};

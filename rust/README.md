@@ -14,13 +14,19 @@ and C++ have, with the same names in snake_case. The user guide is
 | `knobly::extensions` | `include()`: the include extension |
 | `knobly::io` | the `DocumentSource` port and `memory_source` |
 
-**Not built yet:** the low level's edits and `save` (spec 6.4 to 6.8, the `written` conformance corpus's edit
-cases), and a `file_writer`. A graph is read-only after `load`.
+**Not built yet:** the low level's edits and `save` (spec 6.4 to 6.8; kno-6ae), and a `file_writer`. A graph is
+read-only after `load`.
+
+**Conformance: no level holds yet.** The adapter claims L3 so the driver runs every case, and 343 of 430 pass. The
+87 that fail are listed, each under its bead, in `conformance/expected-failures.txt`: 84 written cases that edit or
+save (kno-6ae), and the three lone-surrogate syntax cases (kno-pol). CI runs every case and fails on any other
+failure, or on a listed case that starts to pass.
 
 ## The first-hour program
 
 rasl's task (binding guide rule 7), on `fixtures/rasl/split/`: list the files and the include line that pulled each
-in, list every variable with where it is used and overridden, then render and read a value. This block is the crate's
+in, list every variable with where it is used and overridden, then render and read a value. Rule 7's second half
+(change `$pixels`, edit lines, save) waits for the edits (kno-6ae). This block is the crate's
 doc test, so it compiles and runs with `cargo test`.
 
 ```rust
@@ -77,11 +83,14 @@ The spec leaves these open for a binding with UTF-8 strings and error values (bi
 
 | Question | Choice here |
 |---|---|
-| Errors | An expected outcome is a `Result<_, knobly::Error>` (`Diagnostic`, `Read`, `BadText`). A program bug (misuse, index out of range, a detached handle, a wrong argument type) panics, and the panic message starts with the error group's spec name (`misuse error: ...`). |
-| Positions | Byte offsets into the UTF-8 text (the adapter's `"unit": "byte"`, as C++); lines and columns count from 0, `Display` shows them from 1. |
+| Errors | An expected outcome is a `Result<_, knobly::Error>`, an enum of the groups (`Diagnostic`, `Read`, `BadText`), `#[non_exhaustive]` so the save errors can join it. A program bug panics with a typed payload (`std::panic::panic_any`): `MisuseError` or `IndexOutOfRangeError`, told apart by downcasting. Every misuse check has a public predicate to call first (`written::is_variable_name`, `written::is_directive_name`, `shared::is_program_code`). |
+| Key rules | `addresses()` and `diff(after)` take no rule and cannot fail; `addresses_by(key)` and `diff_by(after, key)` take `Fn(&Directive) -> Result<Option<String>, E>` and return the rule's first failure unchanged (spec 7.3). |
+| Positions | Byte offsets into the UTF-8 text (the adapter's `"unit": "byte"`, contract 1); lines and columns count from 0, `Display` shows them from 1. |
 | Lone surrogates | A Rust `String` cannot hold one, so the three `syntax/surrogate-*` cases cannot run (kno-pol). |
-| Handles | Every handle is an `Arc` of the loaded graph (or render) and an index: cheap to clone, `Send` and `Sync`, equal when they name the same object of the same graph. |
-| A value given to an extension | Its subtree is copied out of the expansion being built: kind, text, origin and the readers work; `written()`, `definition()` and `chain()` panic as misuse. |
+| Handles | Every handle is an `Arc` of the loaded graph (or render) and an index: cheap to clone, `Send` and `Sync`, equal when they name the same object of the same graph. The edits (kno-6ae) will revisit this: spec 6.1's handles follow their tokens across edits. |
+| A value given to an extension | Its subtree is copied out of the expansion being built: kind, text, origin and the readers work; `written()`, `definition()` and `chain()` panic with a `MisuseError`. This departs from spec 5 ("with its links"): kno-x4m. |
+| An extension that panics | Not caught: the panic leaves `load` (spec 5 leaves it to the binding). |
+| Factories | Free functions returning `Arc<dyn Port>`: `files::file_source()`, `io::memory_source(files)`, `extensions::include()` (binding guide rule 3 says `Type::new`; these mirror the other bindings' factory functions). |
 | Iteration | Blocks return `Vec`s; `RenderedBlock::walk()` and `walk_with(descend)` are iterators. |
 
 ## Building
@@ -96,12 +105,13 @@ by git revision:
 knobly = { git = "https://github.com/mcurcio/knobly", rev = "<commit>" }
 ```
 
-From `rust/`:
+Python 3 is therefore a build dependency of every crate that depends on this one (kno-9c2 tracks shipping a
+packaged crate with the generated files in it). From `rust/`:
 
 ```bash
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace                 # the unit tests, rasl's fixtures (tests/rasl.rs) and this README
-cargo build --release --workspace
-python3 ../conformance/driver/run.py -- target/release/knobly-adapter   # the shared cases
+cargo clippy --all-targets -- -D warnings
+cargo test                    # tests/api.rs, tests/layers.rs (layer direction), tests/rasl.rs and this README
+cargo build --release --manifest-path conformance/Cargo.toml   # the adapter: its own workspace
+python3 conformance/check.py  # every shared case, held to conformance/expected-failures.txt
 ```
