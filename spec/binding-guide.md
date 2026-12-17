@@ -241,7 +241,7 @@ meets the spec. None has been tried by a binding yet; spec 2.8 and 4.1 hold the 
 | Overrides | an ordered input (`[]Override{{Name, Text}}` or a functional option per value), not a `map` | spec 6.2: the order is kept |
 | Cancellation | `ctx context.Context` first on `Load`, `Read`, `Save`, `Resolve`, `Read` and `Write`; cancellation returns `ctx.Err()`, never a diagnostic | spec 4.1, Proposed |
 | Concurrency | document that a graph is not safe for concurrent use, renders included | spec 4.1 |
-| Positions | byte offsets of the UTF-8 string (contract 1); the adapter's `hello` says `"byte"` and the driver converts to UTF-16. A lone surrogate is 3 bytes, its WTF-8 form: a Go `string` holds it, so the `surrogate-*` syntax cases pass with an adapter whose JSON codec keeps `\ud800` escapes (Go's `encoding/json` does not; conformance 3). A Rust `String` cannot hold one, so a Rust binding cannot pass them until spec 2.1's proposal is ruled | contract 1, spec 2.1 |
+| Positions | byte offsets of the UTF-8 string (contract 1); the adapter's `hello` says `"byte"` and the driver converts to UTF-16. A lone surrogate is 3 bytes, its WTF-8 form: a Go `string` holds it, so the `surrogate-*` syntax cases pass with an adapter whose JSON codec keeps `\ud800` escapes (Go's `encoding/json` does not; conformance 3). A Rust `String` cannot hold one, so a Rust binding also offers a parse over bytes and its adapter keeps the escapes the same way (spec 2.1) | contract 1, spec 2.1 |
 
 ## 4. Concept map: TypeScript and Python today
 

@@ -1,0 +1,22 @@
+# The conformance adapter is its own workspace (conformance/Cargo.toml): its JSON dependency needs a newer Rust than
+# this crate's rust-version, and this crate has no dependencies.
+[workspace]
+exclude = ["conformance"]
+
+[package]
+name = "knobly"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.83"
+description = "knobly, a configuration language: parse, load and render config files"
+license = "MIT"
+repository = "https://github.com/mcurcio/knobly"
+readme = "README.md"
+build = "build.rs"
+# The build script runs tools/parser/gen.py and tools/api/emit_rust.py from the repository, so the crate builds from
+# a checkout of the whole repository (a path or git dependency), not from a published .crate.
+publish = false
+
+[dependencies]
+
+[dev-dependencies]

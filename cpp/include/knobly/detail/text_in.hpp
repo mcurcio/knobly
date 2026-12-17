@@ -1,7 +1,7 @@
 // The one UTF-8 policy (design.md 2.4, D17; frozen-m1.md section 5): every text entry point and the generated lexer
-// decode through decode_utf8, so the owner's ruling on invalid UTF-8 (open question kno-pol) lands here alone.
-// Provisional rule: well-formed UTF-8, plus WTF-8 surrogates decoded to their code point; any other byte does not
-// decode (the token loop makes it one BAD_CHAR).
+// decode through decode_utf8, the one home of spec 2.1's rule for bytes (owner, 2026-12-17, bead kno-pol):
+// well-formed UTF-8, plus WTF-8 surrogates decoded to their code point; any other byte does not decode (the token
+// loop makes it one BAD_CHAR).
 #ifndef KNOBLY_DETAIL_TEXT_IN_HPP
 #define KNOBLY_DETAIL_TEXT_IN_HPP
 

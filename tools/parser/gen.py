@@ -4,6 +4,8 @@ pinned clang-format the output goes through (the C++ Language's formatter in too
 tools/api/formatter.py, as every generated C++ file is).
 
     python3 tools/parser/gen.py cpp      -> cpp/include/knobly/detail/syntax/parser.gen.hpp (never committed)
+    python3 tools/parser/gen.py rust OUT -> the Rust lexer and parser at OUT (rust/build.rs runs it into Cargo's
+                                            OUT_DIR; never committed)
     python3 tools/parser/gen.py --check  -> the generator accepts grammar/Knobly.g4, refuses every grammar in
                                             tools/planted-parser/ for the reason its first line names, the .g4's tree
                                             annotations match the .ebnf's, and test_parser.py passes; prints one
@@ -27,6 +29,7 @@ from typing import List, Tuple
 
 import cpp
 import g4
+import rust
 import lexer
 import lookahead
 
@@ -94,13 +97,16 @@ def unit_tests() -> None:
 
 
 def main(argv: List[str]) -> int:
-    if argv not in (["cpp"], ["--check"]):
-        print("usage: tools/parser/gen.py <cpp|--check>", file=sys.stderr)
+    if argv not in (["cpp"], ["--check"]) and not (len(argv) == 2 and argv[0] == "rust"):
+        print("usage: tools/parser/gen.py <cpp|rust OUT|--check>", file=sys.stderr)
         return 2
     try:
         grammar = g4.read(GRAMMAR)
         plan, dfa = build(grammar)
-        text = cpp.render(plan, dfa)
+        # Each backend renders only when its output is asked for; --check renders both, so a backend that fails
+        # fails the check.
+        text = cpp.render(plan, dfa) if argv[0] != "rust" else ""
+        rust_text = rust.render(plan, dfa) if argv[0] != "cpp" else ""
         if argv == ["--check"]:
             annotations(grammar)
             refused = planted()
@@ -112,6 +118,9 @@ def main(argv: List[str]) -> int:
         print(f"grammar accepted: lexer {len(dfa.accept)} states; {plan.one_token} one-token choice points, "
               f"{plan.longer} longer ({plan.longer_states} lookahead states); {refused} planted grammars refused; "
               f"tree annotations agree with {EBNF.name}")
+        return 0
+    if argv[0] == "rust":
+        write(rust_text, Path(argv[1]))
         return 0
     sys.path.insert(0, str(HERE.parent))
     from api.emit_cpp import LANGUAGE  # the one home of the clang-format pin
