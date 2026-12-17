@@ -46,6 +46,21 @@ pub enum Obj {
 #[derive(Default)]
 pub struct Adapter {
     objects: Vec<Obj>,
+    /// This request's strings that are not UTF-8 (lone surrogates), by member name, as WTF-8 bytes.
+    raw_in: std::collections::HashMap<String, Vec<u8>>,
+    /// This response's token texts that are not UTF-8, written in place of `raw_placeholder(n)`.
+    raw_out: Vec<Vec<u8>>,
+}
+
+/// A string that stands for `raw_out[n]` until the response is written (NUL never occurs in the corpus's texts
+/// next to these letters).
+fn raw_placeholder(n: usize) -> String {
+    format!("\u{0}knobly-raw-{n}\u{0}")
+}
+
+mod indexmap_like {
+    /// A request's top-level members, each left unparsed.
+    pub type Members = std::collections::BTreeMap<String, Box<serde_json::value::RawValue>>;
 }
 
 /// A response's failure: an error of a spec group (`thrown`) or anything else (`fault`).
@@ -81,9 +96,16 @@ fn panic_group(payload: &(dyn std::any::Any + Send)) -> Option<&'static str> {
 
 impl Adapter {
     pub fn answer(&mut self, line: &str) -> String {
+        self.raw_in.clear();
+        self.raw_out.clear();
         let request: Value = match serde_json::from_str(line) {
             Ok(v) => v,
-            Err(e) => return json!({"id": null, "fault": format!("bad request: {e}")}).to_string(),
+            Err(e) => match self.with_raw_strings(line) {
+                Some(v) => v,
+                None => {
+                    return json!({"id": null, "fault": format!("bad request: {e}")}).to_string()
+                }
+            },
         };
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         let result = catch_unwind(AssertUnwindSafe(|| self.dispatch(&request)));
@@ -103,7 +125,31 @@ impl Adapter {
                 }
             }
         };
-        response.to_string()
+        let mut text = response.to_string();
+        for (n, bytes) in self.raw_out.iter().enumerate() {
+            let placeholder = serde_json::to_string(&raw_placeholder(n)).unwrap();
+            text = text.replacen(&placeholder, &crate::wtf8::encode_string(bytes), 1);
+        }
+        text
+    }
+
+    /// A request whose strings serde_json refuses (a lone surrogate escape): each top-level string member it refuses
+    /// is decoded to its WTF-8 bytes and kept in `raw_in`.
+    fn with_raw_strings(&mut self, line: &str) -> Option<Value> {
+        let members: serde_json::Map<String, Value> =
+            serde_json::from_str::<indexmap_like::Members>(line)
+                .ok()?
+                .into_iter()
+                .map(|(name, raw)| {
+                    let value = serde_json::from_str(raw.get()).unwrap_or_else(|_| {
+                        let bytes = crate::wtf8::decode_string(raw.get()).unwrap_or_default();
+                        self.raw_in.insert(name.clone(), bytes);
+                        Value::Null
+                    });
+                    (name, value)
+                })
+                .collect();
+        Some(Value::Object(members))
     }
 
     fn dispatch(&mut self, request: &Value) -> Answer {
@@ -111,8 +157,10 @@ impl Adapter {
         match op {
             "hello" => Ok(json!({"protocol": 1, "binding": "rust", "unit": "byte", "level": 3})),
             "parse" => {
-                let text = str_arg(request, "text")?;
-                let syntax = syntax::parse(text);
+                let syntax = match self.raw_in.get("text") {
+                    Some(bytes) => syntax::parse_bytes(&bytes.clone()),
+                    None => syntax::parse(str_arg(request, "text")?),
+                };
                 Ok(self.dump_syntax(&syntax))
             }
             "cut" => {
@@ -187,9 +235,15 @@ impl Adapter {
             .tokens()
             .iter()
             .map(|t| {
+                let text = if t.bytes() == t.text().as_bytes() {
+                    Value::String(t.text().to_string())
+                } else {
+                    self.raw_out.push(t.bytes().to_vec());
+                    Value::String(raw_placeholder(self.raw_out.len() - 1))
+                };
                 json!([
                     t.kind().as_str(),
-                    t.text(),
+                    text,
                     pos(t.span().start()),
                     pos(t.span().end())
                 ])

@@ -3,6 +3,7 @@
 //! binding holds, with an id on each object, and applies what the driver names by id.
 
 mod adapter;
+mod wtf8;
 
 use std::io::{self, BufRead, Write};
 

@@ -125,9 +125,8 @@ its test suite (`corepack pnpm -C ts test`, `cd py && uv run pytest`); lint, for
   an implementation to make the driver pass. A mismatch is a bug in the binding, its adapter or the rules.
 - **Climb by level, not by skipping.** The driver runs every case at or below the level the adapter
   claims; there is no per-case skip. A failing case at your claimed level is a red build. That holds for the three
-  `surrogate-*` syntax cases too: a byte-unit binding passes them by holding a lone surrogate as WTF-8 (Go can; Rust's
-  `String` cannot). spec 2.1's proposal for UTF-8 bindings (a skip plus invalid-byte cases) is pending the owner
-  and not in the driver.
+  `surrogate-*` syntax cases too: a byte-unit binding passes them by holding a lone surrogate as WTF-8 (Go in its
+  `string`; Rust, whose `String` cannot, through a parse over bytes, `parse_bytes`: spec 2.1, owner 2026-12-17).
 - **The driver is slow in `byte` units on long texts**: its position check (`conformance/driver/syntax.py`,
   `native_position`) rescans the text per position, so `list-5000` alone takes about 40 s and the C++ L0 run about a
   minute, almost all in the driver; the adapter answers all 168 cases in about a second under ASan.

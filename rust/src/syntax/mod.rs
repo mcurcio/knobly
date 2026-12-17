@@ -38,6 +38,9 @@ impl TokenRange {
 pub struct Token {
     kind: TokenKind,
     text: String,
+    /// Its bytes, when they are not UTF-8 (only from [`parse_bytes`]); `text` then holds U+FFFD for each code point
+    /// that is not a character.
+    raw: Option<Box<[u8]>>,
     span: SourceSpan,
 }
 
@@ -46,9 +49,14 @@ impl Token {
     pub fn kind(&self) -> TokenKind {
         self.kind
     }
-    /// Its exact text.
+    /// Its exact text. For a token of [`parse_bytes`] whose bytes are not UTF-8 (a BAD_CHAR of a lone surrogate or a
+    /// stray byte, or a token holding one), U+FFFD stands for each such code point: [`Token::bytes`] has them exact.
     pub fn text(&self) -> &str {
         &self.text
+    }
+    /// Its exact bytes.
+    pub fn bytes(&self) -> &[u8] {
+        self.raw.as_deref().unwrap_or(self.text.as_bytes())
     }
     /// Where it is.
     pub fn span(&self) -> SourceSpan {
@@ -162,8 +170,7 @@ pub fn text_of(syntax: &Syntax, range: TokenRange) -> String {
 }
 
 /// The start of each token, then the end of the text. Offsets and columns in bytes; a line ends after each line feed.
-fn token_positions(text: &str, tokens: &[RawToken]) -> Vec<SourcePosition> {
-    let bytes = text.as_bytes();
+fn token_positions(bytes: &[u8], tokens: &[RawToken]) -> Vec<SourcePosition> {
     let mut positions = Vec::with_capacity(tokens.len() + 1);
     let mut line = 0;
     let mut line_start = 0;
@@ -181,9 +188,9 @@ fn token_positions(text: &str, tokens: &[RawToken]) -> Vec<SourcePosition> {
         }
     }
     positions.push(SourcePosition::new(
-        text.len(),
+        bytes.len(),
         line,
-        text.len() - line_start,
+        bytes.len() - line_start,
     ));
     positions
 }
@@ -197,20 +204,40 @@ fn to_node(raw: RawNode) -> Node {
 }
 
 /// The start of each token, then the end of the text.
-pub(crate) fn positions_of(text: &str, tokens: &[RawToken]) -> Vec<SourcePosition> {
+pub(crate) fn positions_of(text: &[u8], tokens: &[RawToken]) -> Vec<SourcePosition> {
     token_positions(text, tokens)
 }
 
-fn tokens_of(text: &str, raw_tokens: &[RawToken], positions: &[SourcePosition]) -> Vec<Token> {
+fn tokens_of(text: &[u8], raw_tokens: &[RawToken], positions: &[SourcePosition]) -> Vec<Token> {
     raw_tokens
         .iter()
         .enumerate()
-        .map(|(i, raw)| Token {
-            kind: raw.kind.kind().expect("a lexed token has a kind"),
-            text: text[raw.start..raw.end].to_string(),
-            span: SourceSpan::new(positions[i], positions[i + 1]),
+        .map(|(i, raw)| {
+            let bytes = &text[raw.start..raw.end];
+            let (text, raw_bytes) = match std::str::from_utf8(bytes) {
+                Ok(t) => (t.to_string(), None),
+                Err(_) => (lossy(bytes), Some(bytes.into())),
+            };
+            Token {
+                kind: raw.kind.kind().expect("a lexed token has a kind"),
+                text,
+                raw: raw_bytes,
+                span: SourceSpan::new(positions[i], positions[i + 1]),
+            }
         })
         .collect()
+}
+
+/// Bytes as text, U+FFFD for each code point of `parse::decode` that is not a character.
+fn lossy(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let (cp, len) = parse::decode(bytes, at);
+        out.push(char::from_u32(cp).unwrap_or(char::REPLACEMENT_CHARACTER));
+        at += len;
+    }
+    out
 }
 
 pub(crate) fn make_node(kind: NodeKind, start: usize, end: usize, children: Vec<Node>) -> Node {
@@ -238,7 +265,7 @@ pub(crate) fn make_syntax(tokens: Vec<Token>, root: Node, diagnostics: Vec<Diagn
 /// index, message).
 #[allow(clippy::type_complexity)]
 pub(crate) fn parse_entry_raw(
-    text: &str,
+    text: &[u8],
     raw_tokens: &[RawToken],
     entry: Entry,
 ) -> (
@@ -269,6 +296,14 @@ pub(crate) fn parse_entry_raw(
 /// Parses one text. Pure and total: it never fails for any input and reads no file; problems are reported in the
 /// syntax's diagnostics, and the tree still covers every token.
 pub fn parse(text: &str) -> Syntax {
+    parse_bytes(text.as_bytes())
+}
+
+/// Parses bytes that may not be UTF-8 (spec 2.1), as `parse` does a text. A lone surrogate in its three-byte WTF-8 form
+/// (`ED A0 80` is U+D800) is one code point, as a UTF-16 binding sees it; any other byte that does not start a
+/// well-formed UTF-8 sequence is a code point of its own. Neither starts a token: each is one BAD_CHAR token with
+/// E1003, and inside a string or a comment it ends the token, as a control character does. Offsets count bytes.
+pub fn parse_bytes(text: &[u8]) -> Syntax {
     let raw_tokens = parse::lex(text);
     let positions = token_positions(text, &raw_tokens);
     let tokens = tokens_of(text, &raw_tokens, &positions);

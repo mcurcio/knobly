@@ -155,3 +155,54 @@ fn format_diagnostic_shows_the_line_and_a_caret_when_the_graph_holds_the_file() 
     assert!(with.contains("a $missing;") && with.contains('^'), "{with}");
     assert!(!without.contains('^'), "{without}");
 }
+
+#[test]
+fn parse_bytes_reads_a_lone_surrogate_as_one_bad_char_and_each_stray_byte_as_its_own() {
+    use knobly::syntax::{parse, parse_bytes};
+    use knobly::{DiagnosticCode, TokenKind};
+    // `x \ud800 y` in WTF-8, then a stray 0xFF and a truncated sequence, inside a comment and bare.
+    let syntax = parse_bytes(b"x \xED\xA0\x80 y; # a\xFFb\nz \xE2\x82;\n");
+    let kinds: Vec<(TokenKind, &[u8])> = syntax
+        .tokens()
+        .iter()
+        .map(|t| (t.kind(), t.bytes()))
+        .collect();
+    assert_eq!(kinds[2], (TokenKind::BadChar, &b"\xED\xA0\x80"[..]));
+    assert_eq!(syntax.tokens()[2].text(), "\u{FFFD}");
+    assert!(
+        kinds.contains(&(TokenKind::Comment, &b"# a"[..])),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.contains(&(TokenKind::BadChar, &b"\xFF"[..])),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.contains(&(TokenKind::BadChar, &b"\xE2"[..])),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.contains(&(TokenKind::BadChar, &b"\x82"[..])),
+        "{kinds:?}"
+    );
+    let joined: Vec<u8> = syntax
+        .tokens()
+        .iter()
+        .flat_map(|t| t.bytes().iter().copied())
+        .collect();
+    assert_eq!(
+        joined, b"x \xED\xA0\x80 y; # a\xFFb\nz \xE2\x82;\n",
+        "the tokens cover every byte"
+    );
+    assert!(
+        syntax
+            .diagnostics()
+            .iter()
+            .all(|d| d.code() == DiagnosticCode::UnexpectedCharacter),
+        "{:?}",
+        syntax.diagnostics()
+    );
+    // Valid UTF-8 parses exactly as `parse` does.
+    let text = "a \"é\" [1~2];\n";
+    assert_eq!(parse_bytes(text.as_bytes()), parse(text));
+}

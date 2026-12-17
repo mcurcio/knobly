@@ -32,15 +32,50 @@ pub(crate) struct RawDiagnostic {
     pub message: String,
 }
 
+/// One code point at byte `at` and its length in bytes (spec 2.1, for bytes that are not UTF-8): UTF-8, plus a
+/// surrogate's three-byte WTF-8 form (`ED A0 80` is U+D800, as a UTF-16 binding sees a lone surrogate). Any other
+/// byte that does not start a well-formed sequence reads as one byte, as the lone surrogate U+DC00 + the byte: like
+/// a lone surrogate, it starts no token but BAD_CHAR and breaks a string or a comment.
+pub(crate) fn decode(text: &[u8], at: usize) -> (u32, usize) {
+    let b0 = text[at];
+    if b0 < 0x80 {
+        return (u32::from(b0), 1);
+    }
+    let invalid = (0xDC00 + u32::from(b0), 1);
+    let cont = |i: usize| {
+        text.get(at + i)
+            .copied()
+            .filter(|b| b & 0xC0 == 0x80)
+            .map(|b| u32::from(b & 0x3F))
+    };
+    let (len, init, min) = match b0 {
+        0xC2..=0xDF => (2, u32::from(b0 & 0x1F), 0x80),
+        0xE0..=0xEF => (3, u32::from(b0 & 0x0F), 0x800),
+        0xF0..=0xF4 => (4, u32::from(b0 & 0x07), 0x1_0000),
+        _ => return invalid,
+    };
+    let mut cp = init;
+    for i in 1..len {
+        match cont(i) {
+            Some(bits) => cp = (cp << 6) | bits,
+            None => return invalid,
+        }
+    }
+    if cp < min || cp > 0x10_FFFF {
+        return invalid;
+    }
+    (cp, len)
+}
+
 /// The token loop: the generated longest match at each byte; where no token starts, one BAD_CHAR of the whole code
-/// point.
-pub(crate) fn lex(text: &str) -> Vec<RawToken> {
+/// point (one byte, for a byte that is not UTF-8).
+pub(crate) fn lex(text: &[u8]) -> Vec<RawToken> {
     let mut tokens = Vec::new();
     let mut at = 0;
     while at < text.len() {
-        let (kind, mut end) = lex_longest(text, at);
+        let (kind, mut end) = lex_longest(text, at, decode);
         let kind = if kind < 0 {
-            end = at + text[at..].chars().next().map_or(1, char::len_utf8);
+            end = at + decode(text, at).1;
             Tk::BadChar
         } else {
             Tk::from_index(kind as usize)
@@ -157,20 +192,24 @@ fn tilde_hint(text: &str) -> String {
     format!(" (separate a slice's bounds with ~: [{start}~{end}])")
 }
 
-/// A token's text as a diagnostic's detail shows it: in double quotes, with JSON's escapes.
-pub(crate) fn quoted(text: &str) -> String {
+/// A token's text as a diagnostic's detail shows it: in double quotes, with JSON's escapes (a lone surrogate, or a
+/// byte that is not UTF-8, as the `\u` escape of its code point under `decode`).
+pub(crate) fn quoted(text: &[u8]) -> String {
     let mut out = String::from("\"");
-    for c in text.chars() {
-        match c {
-            '"' | '\\' => {
+    let mut at = 0;
+    while at < text.len() {
+        let (cp, len) = decode(text, at);
+        at += len;
+        match char::from_u32(cp) {
+            Some(c @ ('"' | '\\')) => {
                 out.push('\\');
                 out.push(c);
             }
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
+            Some('\n') => out.push_str("\\n"),
+            Some('\r') => out.push_str("\\r"),
+            Some('\t') => out.push_str("\\t"),
+            Some(c) if cp >= 0x20 => out.push(c),
+            _ => out.push_str(&format!("\\u{cp:04x}")),
         }
     }
     out.push('"');
@@ -198,7 +237,7 @@ impl Default for Level {
 /// The generated parser with spec 3.2's policy: the hooks build the tree, report each statement's first error and
 /// recover per statement.
 pub(crate) struct Parser<'a> {
-    text: &'a str,
+    text: &'a [u8],
     tokens: &'a [RawToken],
     pos: usize,
     err: usize,
@@ -212,7 +251,7 @@ pub(crate) struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    pub(crate) fn new(text: &'a str, tokens: &'a [RawToken]) -> Self {
+    pub(crate) fn new(text: &'a [u8], tokens: &'a [RawToken]) -> Self {
         Parser {
             text,
             tokens,
@@ -299,7 +338,7 @@ impl<'a> Parser<'a> {
             let offending = &self.text[self.tokens[at].start..self.tokens[at].end];
             what = quoted(offending);
             if code == DiagnosticCode::BadSlice {
-                what += &tilde_hint(offending);
+                what += &tilde_hint(&String::from_utf8_lossy(offending));
             }
         }
         self.diagnostics.push(RawDiagnostic {

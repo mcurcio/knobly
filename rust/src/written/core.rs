@@ -115,9 +115,9 @@ pub(crate) fn parse_document(text: String) -> Parsed {
 /// The text parsed with one entry rule: its tokens, a document node holding the lists and slices the rule built, and
 /// at most one diagnostic, the first (spec 2.8).
 pub(crate) fn parse_entry(text: &str, rule: Entry) -> Parsed {
-    let raw_tokens = sp::lex(text);
+    let raw_tokens = sp::lex(text.as_bytes());
     let count = raw_tokens.len();
-    let (tokens, root, diagnostics) = syntax::parse_entry_raw(text, &raw_tokens, rule);
+    let (tokens, root, diagnostics) = syntax::parse_entry_raw(text.as_bytes(), &raw_tokens, rule);
     let mut root =
         root.unwrap_or_else(|| syntax::make_node(NodeKind::Document, 0, count, Vec::new()));
     syntax::set_range(&mut root, TokenRange::new(0, count));
@@ -127,13 +127,13 @@ pub(crate) fn parse_entry(text: &str, rule: Entry) -> Parsed {
         if rule != Entry::StatementsText && code != DiagnosticCode::NestingTooDeep {
             code = sp::classify_pub(&raw_tokens, at, 0, false);
             let what = if at < count {
-                sp::quoted(&text[raw_tokens[at].start..raw_tokens[at].end])
+                sp::quoted(&text.as_bytes()[raw_tokens[at].start..raw_tokens[at].end])
             } else {
                 "end of input".to_string()
             };
             message = describe(code, Some(&what));
         }
-        let positions = syntax::positions_of(text, &raw_tokens);
+        let positions = syntax::positions_of(text.as_bytes(), &raw_tokens);
         let end = if at < count { at + 1 } else { count };
         located.push(Diagnostic::new(
             code,

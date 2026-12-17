@@ -2,11 +2,6 @@
 # removes it. rust/conformance/check.py runs the whole driver and fails when any other case fails, or when a
 # case listed here passes (then take it off the list). No case is skipped: every case runs.
 
-# kno-pol: a Rust String cannot hold a lone surrogate, so the request does not parse.
-syntax/surrogate-str
-syntax/surrogate-comment
-syntax/surrogate-bare
-
 # kno-6ae: the written layer's edits and save are not built (the adapter answers edit and save with a fault).
 written/split-kind2
 written/split-kind3

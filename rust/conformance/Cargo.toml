@@ -14,4 +14,4 @@ path = "src/main.rs"
 
 [dependencies]
 knobly = { path = ".." }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }

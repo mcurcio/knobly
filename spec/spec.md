@@ -85,22 +85,23 @@ These are used by more than one layer.
 - A `source span` is a half-open range `[start, end)` of two positions, with
   `start.offset <= end.offset`.
 
-> **Proposed (pending owner), for bindings whose strings are not UTF-16:** `parse` is total over the
-> language's own strings (3.3). A UTF-16 string can hold a lone surrogate but not an invalid byte; a Rust `String`
-> is always valid UTF-8, so it can hold neither a lone surrogate nor an invalid byte. A Go `string` is any byte
-> sequence, so it can hold both: a lone surrogate as its 3-byte WTF-8 form (`\ud800` is the bytes `ED A0 80`). The
-> proposal: each invalid byte becomes one `BAD_CHAR` token with E1003 at that byte (inside a string or comment it
-> breaks the token, as a raw control character does), and a binding whose strings cannot hold a lone surrogate
-> skips the syntax cases `surrogate-bare`, `surrogate-str` and `surrogate-comment` (in `extra.json`) and passes
-> matching invalid-byte cases instead, which do not exist yet. Today no rule covers invalid UTF-8, and there is no
-> such skip.
+> **Bindings whose strings are not UTF-16** (owner, 2026-12-17, bead kno-pol: "all cases need to be handled"):
+> `parse` is total over the language's own strings (3.3). A UTF-16 string can hold a lone surrogate but not an
+> invalid byte; a Rust `String` is always valid UTF-8, so it can hold neither. A Go `string` is any byte sequence,
+> so it can hold both: a lone surrogate as its 3-byte WTF-8 form (`\ud800` is the bytes `ED A0 80`). No binding
+> skips the `surrogate-*` cases: a binding whose strings cannot hold a lone surrogate also offers a parse over
+> bytes (Rust: `parse_bytes`), which reads a lone surrogate's WTF-8 form as one code point, as a UTF-16 binding
+> sees it, and its adapter passes the cases through it. Over bytes, each byte that starts no well-formed UTF-8 (or
+> WTF-8 surrogate) sequence is one `BAD_CHAR` token with E1003 at that byte, and inside a string or comment it
+> breaks the token, as a lone surrogate or a raw control character does. No shared case covers invalid bytes yet
+> (a UTF-16 binding cannot hold them); a byte-string binding tests them itself.
 
 **Today's rule for a lone surrogate** (what the driver checks): the three `surrogate-*` cases are L0 cases like any
 other, with no per-case skip ([conformance.md 2](conformance.md#2-conformance-levels)). In `byte` units a lone
 surrogate counts 3 bytes, its WTF-8 form (`conformance/driver/units.py`). So a Go binding passes them when its
 adapter decodes a request's `\ud800` escape into those 3 bytes and writes them back as `\ud800` (a standard JSON
-codec does neither: [conformance.md 3](conformance.md#3-transport)); a binding on Rust's `String` cannot pass them,
-and so cannot hold L0, until the owner rules on the proposal above.
+codec does neither: [conformance.md 3](conformance.md#3-transport)); a Rust adapter does the same and parses
+the bytes with `parse_bytes` (above).
 
 The two bindings disagreed on a lone `"\r"` (TypeScript's `format diagnostic` cut the source line there) and on
 `-0` (review finding P3); [contract.md](contract.md) rules both, with conformance cases.
@@ -836,6 +837,11 @@ ports that do I/O.)
   cycles and limits.
 - An `extension use` has `values` (the line's values, expanded, as `expanded value`s, 2.9: each one of the five
   variants, with its links) and `origin` (a directive origin). It names no rendered type.
+  A binding that builds the graph only after the extensions have run (Rust) may hand an extension its values
+  **without links**: kind, text, origin and every reader work, and `written`, `definition` and `chain` are a
+  `misuse error` that says the value was given to an extension (owner, 2026-12-17, bead kno-x4m: only a tool that
+  edits the config needs those links, and the rendered tree's values keep every link). A binding states which it
+  does.
 - `specs` MUST return a list of texts; anything else, a bare text included, is a failure: E3006 at the directive's
   name (kno-umh.12). Python types it `tuple[str, ...]` and refuses a bare `str` at run time.
 - `specs` throws a `diagnostic error` for a located failure. Any other failure becomes E3006 at the

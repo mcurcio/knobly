@@ -17,10 +17,9 @@ and C++ have, with the same names in snake_case. The user guide is
 **Not built yet:** the low level's edits and `save` (spec 6.4 to 6.8; kno-6ae), and a `file_writer`. A graph is
 read-only after `load`.
 
-**Conformance: no level holds yet.** The adapter claims L3 so the driver runs every case, and 343 of 430 pass. The
-87 that fail are listed, each under its bead, in `conformance/expected-failures.txt`: 84 written cases that edit or
-save (kno-6ae), and the three lone-surrogate syntax cases (kno-pol). CI runs every case and fails on any other
-failure, or on a listed case that starts to pass.
+**Conformance: L0 (syntax) holds.** The adapter claims L3 so the driver runs every case, and 346 of 430 pass. The 84
+that fail are the written cases that edit or save (kno-6ae), listed in `conformance/expected-failures.txt`. CI runs
+every case and fails on any other failure, or on a listed case that starts to pass.
 
 ## The first-hour program
 
@@ -86,9 +85,9 @@ The spec leaves these open for a binding with UTF-8 strings and error values (bi
 | Errors | An expected outcome is a `Result<_, knobly::Error>`, an enum of the groups (`Diagnostic`, `Read`, `BadText`), `#[non_exhaustive]` so the save errors can join it. A program bug panics with a typed payload (`std::panic::panic_any`): `MisuseError` or `IndexOutOfRangeError`, told apart by downcasting. Every misuse check has a public predicate to call first (`written::is_variable_name`, `written::is_directive_name`, `shared::is_program_code`). |
 | Key rules | `addresses()` and `diff(after)` take no rule and cannot fail; `addresses_by(key)` and `diff_by(after, key)` take `Fn(&Directive) -> Result<Option<String>, E>` and return the rule's first failure unchanged (spec 7.3). |
 | Positions | Byte offsets into the UTF-8 text (the adapter's `"unit": "byte"`, contract 1); lines and columns count from 0, `Display` shows them from 1. |
-| Lone surrogates | A Rust `String` cannot hold one, so the three `syntax/surrogate-*` cases cannot run (kno-pol). |
+| Text that is not UTF-8 | A Rust `String` cannot hold a lone surrogate or a stray byte, so `syntax::parse_bytes(&[u8])` parses any bytes (spec 2.1, kno-pol): a lone surrogate's WTF-8 form is one BAD_CHAR, as in a UTF-16 binding, and every other byte that is not UTF-8 is a BAD_CHAR of its own, each with E1003. Such a token's `text()` shows U+FFFD; `bytes()` is exact. The adapter passes the `surrogate-*` cases through it. |
 | Handles | Every handle is an `Arc` of the loaded graph (or render) and an index: cheap to clone, `Send` and `Sync`, equal when they name the same object of the same graph. The edits (kno-6ae) will revisit this: spec 6.1's handles follow their tokens across edits. |
-| A value given to an extension | Its subtree is copied out of the expansion being built: kind, text, origin and the readers work; `written()`, `definition()` and `chain()` panic with a `MisuseError`. This departs from spec 5 ("with its links"): kno-x4m. |
+| A value given to an extension | Its subtree is copied out of the expansion being built: kind, text, origin and the readers work; `written()`, `definition()` and `chain()` panic with a `MisuseError`. Spec 5 allows this (owner, 2026-12-17, kno-x4m). |
 | An extension that panics | Not caught: the panic leaves `load` (spec 5 leaves it to the binding). |
 | Factories | Free functions returning `Arc<dyn Port>`: `files::file_source()`, `io::memory_source(files)`, `extensions::include()` (binding guide rule 3 says `Type::new`; these mirror the other bindings' factory functions). |
 | Iteration | Blocks return `Vec`s; `RenderedBlock::walk()` and `walk_with(descend)` are iterators. |
