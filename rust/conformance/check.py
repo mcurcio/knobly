@@ -15,6 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 LINE = re.compile(r"^(ok|not ok) \d+ - (\S+)")
+PLAN = re.compile(r"^1\.\.\d+$")
 
 
 def main(argv: list[str]) -> int:
@@ -33,9 +34,15 @@ def main(argv: list[str]) -> int:
     )
     print(run.stdout, end="")
     print(run.stderr, end="", file=sys.stderr)
-    results = {m.group(2): m.group(1) == "ok" for m in map(LINE.match, run.stdout.splitlines()) if m}
-    if not results:
-        print("check.py: the driver ran no case", file=sys.stderr)
+    lines = run.stdout.splitlines()
+    results = {m.group(2): m.group(1) == "ok" for m in map(LINE.match, lines) if m}
+    plans = [int(line[3:]) for line in lines if PLAN.match(line)]
+    if not results or len(plans) != 1:
+        print("check.py: the driver ran no case, or printed no plan line (1..N)", file=sys.stderr)
+        return 1
+    if len(results) != plans[0]:
+        # The driver or the adapter stopped partway: the cases after it never ran.
+        print(f"check.py: the driver planned {plans[0]} results and printed {len(results)}", file=sys.stderr)
         return 1
     unexpected = sorted(name for name, passed in results.items() if not passed and name not in expected)
     now_passing = sorted(name for name in expected if results.get(name))
