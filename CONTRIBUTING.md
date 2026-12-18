@@ -35,7 +35,7 @@ The [conformance cases](spec/conformance.md) are the shared tests every binding 
 | `ts/` | The TypeScript package ([`ts/README.md`](ts/README.md)) |
 | `py/` | The Python package ([`py/README.md`](py/README.md)) |
 | `cpp/` | The header-only C++ library, CMake target `knobly::knobly` ([`cpp/README.md`](cpp/README.md)) |
-| `rust/` | The Rust crate `knobly` (syntax, the low level's read side, the rendered tree; edits and save not yet), and its conformance adapter ([`rust/README.md`](rust/README.md)) |
+| `rust/` | The Rust crate `knobly` (syntax, the low level with its edits and save, the rendered tree), and its conformance adapter ([`rust/README.md`](rust/README.md)) |
 | `conformance/` | The shared test cases, their expected output, and the driver that runs them against each binding ([`spec/conformance.md`](spec/conformance.md)) |
 | `examples/` | The user guide's samples: the table (`samples.json`), each sample's expected output and fixtures. Each binding's sample programs live in its own `examples/` |
 | `docs/site/` | The user guide (MkDocs Material); pages in `docs/site/pages/`, the logo in `docs/site/pages/assets/` |
