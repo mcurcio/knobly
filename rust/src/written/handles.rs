@@ -88,6 +88,12 @@ impl DocumentGraph {
             id,
         })
     }
+    /// The fingerprint of this load (spec 6.3, 6.11): the SHA-256, as 64 lowercase hex digits, of every answer the
+    /// document source gave the load, in the order it asked. Two loads that got the same answers have the same
+    /// version, whatever their overrides.
+    pub fn version(&self) -> &str {
+        &self.0.version
+    }
     /// The overrides it was loaded with, by name, in order.
     pub fn overrides(&self) -> Vec<(String, String)> {
         self.0.core.override_texts.clone()
