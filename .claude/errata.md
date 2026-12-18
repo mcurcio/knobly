@@ -1245,3 +1245,7 @@ Readings and findings of the review fixes on the watch; each revisable, none the
 - **F9, pre-existing, not changed.** With GCC at `-O1` and fortify (the TSan build), `notices.hpp`'s
   `static_cast<void>(::write(...))` in `inotify_handle::close` trips `-Werror=unused-result`; the default build is
   clean. Left as it was (not a finding of this review).
+
+- **F10, Rust version hashed at load again.** The lazy `OnceLock` (P2-5) gave `GraphData` interior mutability, so
+  clippy's `mutable_key_type` failed on every `HashMap<Directive, _>` (the conformance adapter's, and any program's).
+  The version is hashed at load in Rust; the texts stay shared (`Arc<str>`), so P2-5's memory fix holds.

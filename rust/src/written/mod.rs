@@ -15,7 +15,7 @@ mod watch;
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use crate::api::{DiagnosticCode, TokenKind, RESERVED};
 use crate::diagnostic::{describe, Diagnostic};
@@ -460,14 +460,15 @@ pub(crate) struct ExpansionData {
 }
 
 /// A loaded graph: its core, its binding, its diagnostics and its expansion, and the answers its load got (spec 6.11),
-/// whose version is hashed when first asked for. Immutable.
+/// and their version, hashed at load. Immutable, with no interior mutability: a graph's handles are hash keys in
+/// programs (a `HashMap<Directive, _>`), and a cell here would trip clippy's `mutable_key_type` for every one of them.
 pub(crate) struct GraphData {
     pub core: Core,
     pub binding: Binding,
     pub diagnostics: Vec<LocatedDiagnostic>,
     pub expansion: ExpansionData,
     pub answers: Vec<Answer>,
-    pub version: OnceLock<String>,
+    pub version: String,
 }
 
 impl GraphData {
@@ -486,20 +487,20 @@ impl GraphData {
         }
         diagnostics.extend(binding.diagnostics.iter().cloned());
         let expansion = fill(&core, &binding);
+        let version = answers::version_of(&answers);
         GraphData {
             core,
             binding,
             diagnostics,
             expansion,
             answers,
-            version: OnceLock::new(),
+            version,
         }
     }
 
-    /// The version (spec 6.11): the answers' fingerprint, hashed on first use and kept.
+    /// The version (spec 6.11): the answers' fingerprint, hashed at load.
     pub(crate) fn version(&self) -> &str {
-        self.version
-            .get_or_init(|| answers::version_of(&self.answers))
+        &self.version
     }
 
     pub(crate) fn exp(&self, id: ExpId) -> &ExpNode {
@@ -634,7 +635,7 @@ mod tests {
     /// A plain load hashes nothing: the version is computed when first asked for, then kept; and each read's text is
     /// held once, shared by the document's saved text and the load's answer.
     #[test]
-    fn the_version_is_hashed_on_first_use_and_each_text_is_held_once() {
+    fn each_text_is_held_once() {
         let files = Arc::new(RwLock::new(BTreeMap::from([(
             "main.conf".to_string(),
             "x 1;\n".to_string(),
@@ -642,9 +643,10 @@ mod tests {
         let graph = Processor::new(memory_source(files), vec![])
             .load("main.conf")
             .unwrap();
-        assert!(graph.0.version.get().is_none());
-        let version = graph.version().to_string();
-        assert_eq!(graph.0.version.get(), Some(&version));
+        assert_eq!(
+            graph.version(),
+            super::answers::version_of(&graph.0.answers)
+        );
         let Some(Answer::Read {
             text: Some(text), ..
         }) = graph.0.answers.get(1)
