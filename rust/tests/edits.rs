@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread;
 
 use knobly::extensions::include;
+use knobly::files::{file_source, file_writer};
 use knobly::io::{
     check_lost_updates, memory_source, memory_writer, DocumentSource, DocumentWriter, FileWrite,
     Files, LoadContext, PortError, WriteError,
@@ -369,4 +370,97 @@ fn a_writer_that_fails_is_a_save_error_with_the_paths_handed_over_and_its_cause(
     );
     assert_eq!(error.to_string(), "the writer rejected: disk full");
     assert_eq!(graph.root().saved_text(), "port 1;\n");
+}
+
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("knobly-edits-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The names in a directory, sorted.
+fn names(dir: &std::path::Path) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn the_file_writer_saves_through_a_staged_file_and_refuses_a_lost_update() {
+    let dir = temp_dir("file-writer");
+    let main = dir.join("main.conf");
+    let path = main.to_str().unwrap().to_string();
+    std::fs::write(&main, "port 80;\n").unwrap();
+    let graph = Processor::new(file_source(), vec![]).load(&path).unwrap();
+    first_value(&graph, 0).set(&text("81")).unwrap();
+
+    // Someone else changed the file: nothing is written, and no staged file is left.
+    std::fs::write(&main, "port 90;\n").unwrap();
+    let error = graph.save(file_writer().as_ref()).unwrap_err();
+    assert_eq!(
+        error,
+        Error::Save(SaveError::LostUpdate(LostUpdateError::new(vec![
+            path.clone()
+        ])))
+    );
+    assert_eq!(std::fs::read_to_string(&main).unwrap(), "port 90;\n");
+    assert_eq!(names(&dir), ["main.conf"]);
+
+    // Back to the saved text: the save replaces the file, and leaves only it.
+    std::fs::write(&main, "port 80;\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&main, std::fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    assert_eq!(
+        graph.save(file_writer().as_ref()).unwrap(),
+        vec![path.clone()]
+    );
+    assert_eq!(std::fs::read_to_string(&main).unwrap(), "port 81;\n");
+    assert_eq!(names(&dir), ["main.conf"]);
+    assert_eq!(graph.root().saved_text(), "port 81;\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&main).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640, "the save keeps the file's permissions");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_file_writer_writes_a_new_file_and_through_a_symbolic_link() {
+    let dir = temp_dir("file-writer-new");
+    let new = dir.join("new.conf");
+    let new_path = new.to_str().unwrap().to_string();
+    let batch = [FileWrite {
+        resolved_path: new_path.clone(),
+        text: "a;\n".to_string(),
+        saved_text: String::new(),
+    }];
+    file_writer().write(&batch).unwrap();
+    assert_eq!(std::fs::read_to_string(&new).unwrap(), "a;\n");
+    #[cfg(unix)]
+    {
+        let link = dir.join("link.conf");
+        std::os::unix::fs::symlink(&new, &link).unwrap();
+        let batch = [FileWrite {
+            resolved_path: link.to_str().unwrap().to_string(),
+            text: "b;\n".to_string(),
+            saved_text: "a;\n".to_string(),
+        }];
+        file_writer().write(&batch).unwrap();
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "b;\n");
+        assert_eq!(names(&dir), ["link.conf", "new.conf"]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
