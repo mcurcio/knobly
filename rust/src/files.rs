@@ -2,8 +2,10 @@
 //! in [`crate::io::memory_source`]. With the cargo feature `watch`, [`file_notices`]: the file system's own change
 //! notices for a watch (spec 4.4).
 
+use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::io::{
@@ -72,14 +74,17 @@ pub fn file_source() -> Arc<dyn DocumentSource> {
     Arc::new(FileSource)
 }
 
-/// A writer to the local file system (spec 4.2, 4.3), for one batch at a time. It first calls
-/// [`check_lost_updates`](crate::io::check_lost_updates) with each file's text on disk (a missing file holds none),
-/// and writes nothing on a lost update. Otherwise it stages each text, as UTF-8, in a new file beside its target
-/// (`<name>.<random>.tmp`, created exclusively, with the target's permissions), and only when every one is staged
-/// renames each over its target in batch order. A failure while staging removes what was staged and replaces
-/// nothing; a rename that fails can leave earlier files of the batch replaced (spec 4.2's stated cost). A symbolic
-/// link is written through: the file it names is replaced and the link stays. A file on disk that is not UTF-8 is a
-/// failure (as [`file_source`] cannot read it either).
+/// A writer to the local file system (spec 4.2, 4.3), for one batch at a time. It first resolves each file to the file
+/// it replaces (a symbolic link's target, followed to the end), refuses a batch in which two files are one file on
+/// disk (a failure naming both paths, with nothing written: one of the two edits would be lost), then calls
+/// [`check_lost_updates`](crate::io::check_lost_updates) with the text on disk of each file it replaces (a missing
+/// file holds none), and writes nothing on a lost update. Otherwise it stages each text, as UTF-8, in a new file
+/// beside the file it replaces (`<name>.<random>.tmp`, created exclusively and with that file's permissions from the
+/// start), syncs it to disk, and only when every one is staged renames each over its target in batch order, then syncs
+/// each target's directory (best effort: where a directory cannot be opened or synced, the batch stands as written).
+/// A failure while staging removes what was staged and replaces nothing; a rename that fails can leave earlier files
+/// of the batch replaced (spec 4.2's stated cost). A symbolic link is written through: the file it names is replaced
+/// and the link stays. A file on disk that is not UTF-8 is a failure (as [`file_source`] cannot read it either).
 pub fn file_writer() -> Arc<dyn DocumentWriter> {
     Arc::new(FileWriter)
 }
@@ -115,21 +120,78 @@ fn real_target(path: &str) -> String {
     )
 }
 
-/// A new, empty file beside `target`, named `<target>.<random>.tmp` and created exclusively: its path and the open
-/// file. The random part comes from the standard library's randomly seeded hasher keys.
-fn create_temporary(target: &str) -> std::io::Result<(String, std::fs::File)> {
+/// Which file on disk a target is, for telling two paths of one file apart: its canonical path, or for a file not
+/// there yet its directory's canonical path and its name, or the target as given when neither resolves.
+fn identity(target: &str) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(target) {
+        return real;
+    }
+    let path = Path::new(target);
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => {
+            let parent = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            std::fs::canonicalize(parent).map_or_else(|_| path.to_path_buf(), |p| p.join(name))
+        }
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Refuses a batch in which two files are one file on disk (through a symbolic link, or two spellings of one path):
+/// both would be written and one edit lost. The failure names both paths as handed over.
+fn refuse_one_file_twice(files: &[FileWrite], targets: &[String]) -> Result<(), WriteError> {
+    let mut seen: HashMap<PathBuf, usize> = HashMap::new();
+    for (i, target) in targets.iter().enumerate() {
+        let file = identity(target);
+        if let Some(&first) = seen.get(&file) {
+            return Err(WriteError::Failed(Arc::new(PortError(format!(
+                "cannot save {} and {} in one batch: both are the file {}",
+                files[first].resolved_path,
+                files[i].resolved_path,
+                file.display()
+            )))));
+        }
+        seen.insert(file, i);
+    }
+    Ok(())
+}
+
+/// A new, empty file beside `target`, named `<target>.<random>.tmp` and created exclusively, with `permissions` (the
+/// target's, when it has some) from the start: its path and the open file. The random part comes from the standard
+/// library's randomly seeded hasher keys.
+fn create_temporary(
+    target: &str,
+    permissions: Option<&std::fs::Permissions>,
+) -> std::io::Result<(String, std::fs::File)> {
     let mut last = None;
     for attempt in 0..100u32 {
         let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
         hasher.write_u32(attempt);
         hasher.write(target.as_bytes());
         let path = format!("{target}.{:08x}.tmp", hasher.finish() as u32);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(file) => return Ok((path, file)),
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(permissions) = permissions {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            // Never wider than the target's at any moment (the umask can only narrow it; set exactly below).
+            options.mode(permissions.mode());
+        }
+        match options.open(&path) {
+            Ok(file) => {
+                if let Some(permissions) = permissions {
+                    // Exactly the target's, before any text is written.
+                    if let Err(e) = file.set_permissions(permissions.clone()) {
+                        drop(file);
+                        let _ = std::fs::remove_file(&path);
+                        return Err(e);
+                    }
+                }
+                return Ok((path, file));
+            }
             Err(e) if e.kind() == ErrorKind::AlreadyExists => last = Some(e),
             Err(e) => return Err(e),
         }
@@ -137,21 +199,23 @@ fn create_temporary(target: &str) -> std::io::Result<(String, std::fs::File)> {
     Err(last.unwrap_or_else(|| ErrorKind::AlreadyExists.into()))
 }
 
-/// Writes one staged file: its text, then the permissions of the file it replaces (a new file keeps the
-/// temporary's), so a save never widens or narrows who may read it.
-fn stage(
-    file: &mut std::fs::File,
-    temporary: &str,
-    target: &str,
-    text: &str,
-) -> std::io::Result<()> {
-    file.write_all(text.as_bytes())?;
-    file.flush()?;
+/// The permissions of the file a write replaces; None for a new file (the temporary keeps the default ones).
+fn target_permissions(target: &str) -> std::io::Result<Option<std::fs::Permissions>> {
     match std::fs::metadata(target) {
-        Ok(m) => std::fs::set_permissions(temporary, m.permissions()),
-        Err(e) if is_absent(&e) => Ok(()),
+        Ok(m) => Ok(Some(m.permissions())),
+        Err(e) if is_absent(&e) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// Stages one file beside `target`: a temporary with the target's permissions, holding `text` synced to disk. Its
+/// path, pushed onto `staged` as soon as it exists, so a failure part way removes it too.
+fn stage(staged: &mut Vec<(String, String)>, target: &str, text: &str) -> std::io::Result<()> {
+    let permissions = target_permissions(target)?;
+    let (temporary, mut out) = create_temporary(target, permissions.as_ref())?;
+    staged.push((temporary, target.to_string()));
+    out.write_all(text.as_bytes())?;
+    out.sync_all()
 }
 
 /// Removes the staged temporaries from `first` on (best effort: the failure being reported wins).
@@ -161,30 +225,43 @@ fn remove_staged(staged: &[(String, String)], first: usize) {
     }
 }
 
+/// Syncs the directory of each target once, so the renames reach the disk (best effort: a platform that cannot open
+/// a directory, or a file system that cannot sync one, leaves the batch as written).
+fn sync_directories(targets: &[String]) {
+    let mut done: Vec<&Path> = Vec::new();
+    for target in targets {
+        let dir = match Path::new(target).parent() {
+            Some(dir) if !dir.as_os_str().is_empty() => dir,
+            _ => Path::new("."),
+        };
+        if done.contains(&dir) {
+            continue;
+        }
+        done.push(dir);
+        if let Ok(dir) = std::fs::File::open(dir) {
+            let _ = dir.sync_all();
+        }
+    }
+}
+
 impl DocumentWriter for FileWriter {
     fn write(&self, files: &[FileWrite]) -> Result<(), WriteError> {
-        let current = files
+        let targets: Vec<String> = files
             .iter()
-            .map(|file| current_text(&file.resolved_path))
+            .map(|file| real_target(&file.resolved_path))
+            .collect();
+        refuse_one_file_twice(files, &targets)?;
+        let current = targets
+            .iter()
+            .map(|target| current_text(target))
             .collect::<Result<Vec<_>, _>>()?;
         check_lost_updates(files, &current)?;
         // Stage every file; on the first failure remove what was staged, with nothing replaced.
         let mut staged: Vec<(String, String)> = Vec::new(); // (temporary, target)
-        for file in files {
-            let target = real_target(&file.resolved_path);
-            let (temporary, mut out) = match create_temporary(&target) {
-                Ok(made) => made,
-                Err(e) => {
-                    remove_staged(&staged, 0);
-                    return Err(failure("cannot stage", &target, e));
-                }
-            };
-            staged.push((temporary.clone(), target.clone()));
-            let written = stage(&mut out, &temporary, &target, &file.text);
-            drop(out);
-            if let Err(e) = written {
+        for (file, target) in files.iter().zip(&targets) {
+            if let Err(e) = stage(&mut staged, target, &file.text) {
                 remove_staged(&staged, 0);
-                return Err(failure("cannot stage", &target, e));
+                return Err(failure("cannot stage", target, e));
             }
         }
         // Rename each over its target in batch order; a failure here can leave earlier files replaced.
@@ -194,6 +271,7 @@ impl DocumentWriter for FileWriter {
                 return Err(failure("cannot replace", target, e));
             }
         }
+        sync_directories(&targets);
         Ok(())
     }
 }
