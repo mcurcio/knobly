@@ -2,8 +2,9 @@
 //! takes the lock once and holds it to the end, sources, writers and extensions included, so calls from several
 //! threads take turns and no edit is lost. Every change builds its result aside and commits it as the call's last
 //! step, so a refused edit or a panic leaves the old state whole, and a poisoned lock is used as it is. The lock notes
-//! the thread holding it: a call made on a graph by the thread already inside a call on it (a source, writer or
-//! extension calling back into its graph) panics with a misuse error instead of hanging. Package-internal.
+//! the thread holding it, so re-entry on the same thread (a source, writer or extension calling back into its graph)
+//! panics with a misuse error instead of hanging. A call from another thread while a source, writer or extension
+//! runs waits for it, so a port that waits on such a call deadlocks. Package-internal.
 
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -124,7 +125,8 @@ impl GraphRef {
     ///
     /// # Panics
     /// When this thread already holds it (a misuse error): a public method of the graph called from inside another,
-    /// or a source, writer or extension calling back into the graph it serves.
+    /// or a source, writer or extension calling back into the graph it serves. Another thread's call waits instead,
+    /// so a port that waits on another thread's call into its graph deadlocks.
     pub(crate) fn lock(&self) -> Guard<'_> {
         let shared = self.shared();
         let me = thread::current().id();

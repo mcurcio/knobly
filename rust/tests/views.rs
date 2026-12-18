@@ -1,6 +1,6 @@
 //! Typed views (kno-6ae, slice 3): a statement or a variable as its kind's own type, with that kind's reads and its
 //! edits, so an edit a kind does not have does not compile. A view is the same object as the handle it came from, and
-//! a detached one panics in every member but `is_detached`.
+//! a detached one panics in every member but `kind` and `is_detached`.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use knobly::io::memory_source;
 use knobly::written::{
     text, DocumentGraph, Processor, Statement, StatementView, Variable, VariableView,
 };
-use knobly::{DetachedError, DiagnosticCode, Error, MisuseError, StatementKind};
+use knobly::{DetachedError, DiagnosticCode, Error, MisuseError, StatementKind, VariableKind};
 
 const MAIN: &str = "\
 port 80;
@@ -225,7 +225,7 @@ fn an_override_views_as_an_override_variable() {
 }
 
 #[test]
-fn a_detached_view_panics_in_every_member_but_is_detached() {
+fn a_detached_view_panics_in_every_member_but_kind_and_is_detached() {
     let graph = load(MAIN);
     let port = top(&graph, 0);
     let StatementView::Directive(d) = port.view() else {
@@ -264,4 +264,54 @@ fn a_detached_view_panics_in_every_member_but_is_detached() {
     panics_with::<DetachedError>(|| {
         rate.place();
     });
+}
+
+#[test]
+fn every_view_has_its_kind_also_when_detached() {
+    let graph = load(MAIN);
+    let views: Vec<_> = (0..5).map(|at| top(&graph, at).view()).collect();
+    let kinds: Vec<StatementKind> = views
+        .iter()
+        .map(|view| match view {
+            StatementView::Directive(v) => v.kind(),
+            StatementView::Extension(v) => v.kind(),
+            StatementView::Set(v) => v.kind(),
+            StatementView::Snippet(v) => v.kind(),
+            StatementView::Use(v) => v.kind(),
+            StatementView::Unreadable(v) => v.kind(),
+        })
+        .collect();
+    use StatementKind as K;
+    assert_eq!(
+        kinds,
+        [K::Directive, K::Set, K::Snippet, K::Use, K::Directive]
+    );
+    let StatementView::Unreadable(unreadable) = top(&load("@set;\n"), 0).view() else {
+        panic!("an unreadable line")
+    };
+    assert_eq!(unreadable.kind(), K::Unreadable);
+
+    let StatementView::Set(set) = &views[1] else {
+        panic!("a set line")
+    };
+    let rate = set.variable();
+    let StatementView::Snippet(snippet) = &views[2] else {
+        panic!("a snippet line")
+    };
+    let n = snippet.parameters()[0].clone();
+    graph.set_override("level", Some(&text("2"))).unwrap();
+    let VariableView::Override(level) = graph.variables_named("level")[0].view() else {
+        panic!("an override variable")
+    };
+    assert_eq!(rate.kind(), VariableKind::Set);
+    assert_eq!(n.kind(), VariableKind::Parameter);
+    assert_eq!(level.kind(), VariableKind::Override);
+
+    // A detached view still has its kind, as its handle does.
+    set.as_statement().remove().unwrap();
+    snippet.as_statement().remove().unwrap();
+    assert!(set.is_detached() && rate.is_detached() && n.is_detached());
+    assert_eq!(set.kind(), StatementKind::Set);
+    assert_eq!(rate.kind(), VariableKind::Set);
+    assert_eq!(n.kind(), VariableKind::Parameter);
 }

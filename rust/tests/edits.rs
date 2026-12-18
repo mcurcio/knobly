@@ -14,6 +14,7 @@ use knobly::io::{
     check_lost_updates, memory_source, memory_writer, DocumentSource, DocumentWriter, FileWrite,
     Files, LoadContext, PortError, WriteError,
 };
+use knobly::rendered::render;
 use knobly::written::{
     text, DocumentGraph, Extension, ExtensionFailure, ExtensionUse, Processor, WrittenValue,
 };
@@ -462,5 +463,191 @@ fn the_file_writer_writes_a_new_file_and_through_a_symbolic_link() {
         assert_eq!(std::fs::read_to_string(&new).unwrap(), "b;\n");
         assert_eq!(names(&dir), ["link.conf", "new.conf"]);
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_render_beside_another_threads_edits_never_panics() {
+    // Each edit replaces statement 1 whole, detaching its handle; a render that read a name through a live handle of
+    // the expansion's snapshot panicked with a detached error when the edit came between the two. The editor makes a
+    // fixed number of edits (the lock is not fair, so a render may wait out many of them) and the renders run until
+    // it is done.
+    let (graph, _) = load(&[("main.conf", "a 1;\nb 2;\nc 3;\n")]);
+    let done = Arc::new(AtomicBool::new(false));
+    let editor = {
+        let (graph, done) = (graph.clone(), done.clone());
+        thread::spawn(move || {
+            for _ in 0..1_000 {
+                let b = graph.root().block().statements()[1].clone();
+                let _ = b.replace_with_text(&text("b 2;"));
+            }
+            done.store(true, Ordering::Relaxed);
+        })
+    };
+    let (mut renders, mut panics) = (0, 0);
+    while renders == 0 || !done.load(Ordering::Relaxed) {
+        renders += 1;
+        match catch_unwind(AssertUnwindSafe(|| render(&graph))) {
+            Ok(rendered) => {
+                let names: Vec<String> = rendered
+                    .block()
+                    .directives(None)
+                    .iter()
+                    .map(|d| d.name().to_string())
+                    .collect();
+                assert_eq!(names, ["a", "b", "c"]);
+            }
+            Err(_) => panics += 1,
+        }
+    }
+    editor.join().unwrap();
+    assert_eq!(panics, 0, "renders that panicked of {renders}");
+}
+
+/// A writer that reads the graph it saves, on the thread that runs it.
+struct WriterCallsBack(OnceLock<DocumentGraph>);
+
+impl DocumentWriter for WriterCallsBack {
+    fn write(&self, _files: &[FileWrite]) -> Result<(), WriteError> {
+        if let Some(graph) = self.0.get() {
+            graph.root().text();
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_writer_that_calls_back_into_its_graph_panics_with_a_misuse_error_and_the_graph_stays_usable() {
+    let (graph, _) = load(&[("main.conf", "a 1;\n")]);
+    graph.root().block().statements()[0]
+        .replace_with_text(&text("a 2;"))
+        .unwrap();
+    let writer = WriterCallsBack(OnceLock::new());
+    writer.0.set(graph.clone()).unwrap();
+    let payload = panic_payload::<MisuseError>(|| {
+        let _ = graph.save(&writer);
+    });
+    assert!(payload.message().contains("calls back into its graph"));
+    // Nothing was saved, and the graph is usable: the next save hands the edit over again.
+    assert_eq!(graph.root().saved_text(), "a 1;\n");
+    assert_eq!(graph.root().text(), "a 2;\n");
+    let files = files(&[("main.conf", "a 1;\n")]);
+    assert_eq!(
+        graph.save(memory_writer(files.clone()).as_ref()).unwrap(),
+        ["main.conf"]
+    );
+    assert_eq!(files.read().unwrap()["main.conf"], "a 2;\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_file_writer_refuses_two_files_that_are_one_file_and_writes_nothing() {
+    let dir = temp_dir("file-writer-alias");
+    std::fs::write(dir.join("real.conf"), "x 1;\n").unwrap();
+    std::os::unix::fs::symlink("real.conf", dir.join("link.conf")).unwrap();
+    std::fs::write(
+        dir.join("main.conf"),
+        "@include \"real.conf\";\n@include \"link.conf\";\n",
+    )
+    .unwrap();
+    let main = dir.join("main.conf").to_str().unwrap().to_string();
+    let graph = Processor::new(file_source(), vec![include()])
+        .load(&main)
+        .unwrap();
+    let documents = graph.documents();
+    let (real, link) = (&documents[1], &documents[2]);
+    real.replace_with_text(&text("x 2; # from real\n"));
+    link.replace_with_text(&text("x 1;\ny 9; # from link\n"));
+
+    let error = graph.save(file_writer().as_ref()).unwrap_err();
+    let Error::Save(SaveError::Failed { paths, cause }) = &error else {
+        panic!("a failed save, got {error:?}")
+    };
+    assert_eq!(paths, &[real.resolved_path(), link.resolved_path()]);
+    let message = cause.to_string();
+    assert!(
+        message.contains(real.resolved_path()) && message.contains(link.resolved_path()),
+        "the message names both paths: {message}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("real.conf")).unwrap(),
+        "x 1;\n"
+    );
+    assert_eq!(names(&dir), ["link.conf", "main.conf", "real.conf"]);
+    assert_eq!(real.saved_text(), "x 1;\n");
+    assert_eq!(link.saved_text(), "x 1;\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_file_writer_checks_a_lost_update_against_the_file_a_link_names() {
+    let dir = temp_dir("file-writer-link-lost");
+    let real = dir.join("real.conf");
+    std::fs::write(&real, "x 1;\n").unwrap();
+    let link = dir.join("link.conf");
+    std::os::unix::fs::symlink("real.conf", &link).unwrap();
+    let link_path = link.to_str().unwrap().to_string();
+    let graph = Processor::new(file_source(), vec![])
+        .load(&link_path)
+        .unwrap();
+    graph.root().replace_with_text(&text("x 2;\n"));
+    std::fs::write(&real, "x 3;\n").unwrap();
+    assert_eq!(
+        graph.save(file_writer().as_ref()).unwrap_err(),
+        Error::Save(SaveError::LostUpdate(LostUpdateError::new(vec![link_path])))
+    );
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), "x 3;\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_file_writers_staged_file_never_has_other_permissions_than_its_target() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("file-writer-mode");
+    let target = dir.join("main.conf");
+    std::fs::write(&target, "").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    // Looks at every staged file it can find until the saves end: any mode but 0600 is a window in which another user
+    // could open it.
+    let looker = {
+        let (dir, stop) = (dir.clone(), stop.clone());
+        thread::spawn(move || {
+            let mut seen = Vec::new();
+            while !stop.load(Ordering::Relaxed) {
+                for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                    if !entry.file_name().to_string_lossy().ends_with(".tmp") {
+                        continue;
+                    }
+                    if let Ok(m) = entry.metadata() {
+                        let mode = m.permissions().mode() & 0o777;
+                        if mode != 0o600 {
+                            seen.push(format!("{mode:o}"));
+                        }
+                    }
+                }
+            }
+            seen
+        })
+    };
+    let big = "a 1;\n".repeat(400_000);
+    let mut saved = String::new();
+    for i in 0..20 {
+        let text = format!("{big}b {i};\n");
+        let batch = [FileWrite {
+            resolved_path: target.to_str().unwrap().to_string(),
+            text: text.clone(),
+            saved_text: saved,
+        }];
+        file_writer().write(&batch).unwrap();
+        saved = text;
+    }
+    stop.store(true, Ordering::Relaxed);
+    let seen = looker.join().unwrap();
+    assert!(seen.is_empty(), "staged files seen with modes {seen:?}");
+    let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
     let _ = std::fs::remove_dir_all(&dir);
 }

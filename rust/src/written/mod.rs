@@ -450,6 +450,8 @@ fn read_root(core: &mut Core, path: &str, answers: &mut Vec<Answer>) -> Result<B
 /// One directive expansion's record.
 pub(crate) struct DirExpNode {
     pub written: StmtId,
+    /// The directive's name when the expansion was made.
+    pub name: String,
     pub origin: DirectiveOrigin,
     pub values: Vec<ExpId>,
     pub block: Option<usize>,
@@ -514,6 +516,7 @@ pub(crate) fn fill(core: &Core, binding: &Binding) -> ExpansionData {
             }
             out.directives.push(DirExpNode {
                 written: copy.statement,
+                name: handles::statement_name(core, copy.statement),
                 origin: DirectiveOrigin::new(
                     Place::new(&*doc.path, p.at(statement.tree.start()).span),
                     copy.via.clone(),

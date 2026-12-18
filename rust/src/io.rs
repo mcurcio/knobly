@@ -103,7 +103,8 @@ impl std::error::Error for WriteError {}
 
 /// Where saves go (spec 4.2): `write` takes one batch and commits it together, refusing it whole, before it writes
 /// anything, when [`check_lost_updates`] finds a lost update. `save` calls it with the graph's lock held, so a writer
-/// that calls back into the graph it saves panics (a misuse error).
+/// that calls back into the graph it saves on the same thread panics (a misuse error); a call from another thread
+/// waits for the save, so a writer that waits on another thread's call into its graph deadlocks.
 pub trait DocumentWriter: Send + Sync {
     /// Writes one batch: all of it, or (on an error while staging) none of it.
     fn write(&self, files: &[FileWrite]) -> Result<(), WriteError>;

@@ -130,7 +130,7 @@ fn document(g: &GraphRef, core: &Core, id: usize) -> Document {
 
 /// A statement's name: a directive's; an extension line's without its '@'; a snippet line's snippet name. Empty for
 /// the others.
-fn statement_name(core: &Core, id: StmtId) -> String {
+pub(super) fn statement_name(core: &Core, id: StmtId) -> String {
     let node = &core.statements[id];
     let parsed = &core.documents[node.doc].parsed;
     match node.kind {
@@ -209,8 +209,9 @@ fn declaration_of(core: &Core, reference: ValId, name: &str) -> Option<VarId> {
 /// A loaded config as written: every document, its overrides, its edges, variables and diagnostics, and its
 /// expansion; edited through its handles, read again and saved. A clone is the same graph. One lock inside is held for
 /// each whole call on the graph or its handles (sources, writers and extensions included), so calls from several
-/// threads take turns; a source, writer or extension that calls back into the graph it serves panics with a misuse
-/// error.
+/// threads take turns. Re-entry on the same thread (a source, writer or extension that calls back into the graph it
+/// serves) panics with a misuse error; a call from another thread while a source, writer or extension runs waits for
+/// it, so a port that waits on such a call deadlocks.
 #[derive(Clone)]
 pub struct DocumentGraph(pub(crate) GraphRef);
 
@@ -763,10 +764,10 @@ pub enum StatementView {
     Unreadable(UnreadableLine),
 }
 
-/// A kind's own type over a live handle: equal, hashed and cloned as the handle it wraps. Every member but
+/// A kind's own type over a live handle: equal, hashed and cloned as the handle it wraps. Every member but `kind` and
 /// `is_detached` panics with a detached error once an edit detached it.
 macro_rules! view {
-    ($(#[$m:meta])* $name:ident($inner:ident), $as:ident) => {
+    ($(#[$m:meta])* $name:ident($inner:ident) -> $kind:ident, $as:ident) => {
         $(#[$m])*
         #[derive(Clone, PartialEq, Eq, Hash)]
         pub struct $name($inner);
@@ -778,6 +779,10 @@ macro_rules! view {
         }
 
         impl $name {
+            /// Its kind (spec 2.10), as its handle's (also when detached).
+            pub fn kind(&self) -> $kind {
+                self.0.kind()
+            }
             /// Whether an edit detached it.
             pub fn is_detached(&self) -> bool {
                 self.0.is_detached()
@@ -792,33 +797,33 @@ macro_rules! view {
 
 view!(
     /// A directive (spec 6.5): its name, values and block; `rename` and `set`.
-    WrittenDirective(Statement),
+    WrittenDirective(Statement) -> StatementKind,
     as_statement
 );
 view!(
     /// A line headed by `@` and a registered extension's name: its name, values and block; `set`. No rename: a new
     /// name would change its kind.
-    ExtensionLine(Statement),
+    ExtensionLine(Statement) -> StatementKind,
     as_statement
 );
 view!(
     /// A set line, `@set $name values;`: its variable and values; `set`.
-    SetLine(Statement),
+    SetLine(Statement) -> StatementKind,
     as_statement
 );
 view!(
     /// A snippet line, `@snippet name $param... { body }`: its name, parameters and body. No edits of its own.
-    SnippetLine(Statement),
+    SnippetLine(Statement) -> StatementKind,
     as_statement
 );
 view!(
     /// A use line, `@use name values;`: its snippet's name, its resolutions and values; `set`.
-    UseLine(Statement),
+    UseLine(Statement) -> StatementKind,
     as_statement
 );
 view!(
     /// A statement that cannot be read by its text alone. No reads or edits of its own.
-    UnreadableLine(Statement),
+    UnreadableLine(Statement) -> StatementKind,
     as_statement
 );
 
@@ -1224,18 +1229,18 @@ pub enum VariableView {
 
 view!(
     /// A set line's $name: where it is written and its line; `rename` and `set`. It detaches with its line.
-    SetVariable(Variable),
+    SetVariable(Variable) -> VariableKind,
     as_variable
 );
 view!(
     /// A snippet's parameter: where it is written and its snippet line; `rename`. No set: edit a use line's values.
-    Parameter(Variable),
+    Parameter(Variable) -> VariableKind,
     as_variable
 );
 view!(
     /// An override as a variable: no place, no line, no edits (the graph's `set_override` changes it). Never
     /// detached.
-    OverrideVariable(Variable),
+    OverrideVariable(Variable) -> VariableKind,
     as_variable
 );
 
@@ -1462,6 +1467,11 @@ impl DirectiveExpansion {
             g: self.g.clone(),
             id: self.node().written,
         }
+    }
+    /// Its name as the snapshot holds it: the directive's name when the expansion was made, whatever an edit did
+    /// since (the rendered layer reads it here, never through the live handle).
+    pub(crate) fn name(&self) -> &str {
+        &self.node().name
     }
     /// Where its name is, and the steps that brought it there.
     pub fn origin(&self) -> &DirectiveOrigin {

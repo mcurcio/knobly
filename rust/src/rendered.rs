@@ -1,5 +1,6 @@
 //! The rendered layer (spec 7): the expansion as a tree of directives a program reads, addresses under a key rule,
-//! and what differs between two renders. Built on the written layer's public objects only.
+//! and what differs between two renders. Built on the written layer's objects only: its public ones, and the
+//! name each directive expansion holds in its snapshot.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -73,10 +74,11 @@ pub fn render(graph: &DocumentGraph) -> Rendered {
     let mut tasks: Vec<(ExpansionBlock, Option<usize>, usize)> = vec![(expansion.block(), None, 0)];
     while let Some((items, owner, out)) = tasks.pop() {
         for item in items.items() {
+            // Everything here comes from the snapshot: another thread's edit may already have detached `written`.
             let written = item.written();
             let id = data.directives.len();
             data.directives.push(DirNode {
-                name: written.name(),
+                name: item.name().to_string(),
                 values: item.values(),
                 unreadable: item.unreadable(),
                 parent: owner,
