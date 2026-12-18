@@ -15,7 +15,7 @@ mod watch;
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::api::{DiagnosticCode, TokenKind, RESERVED};
 use crate::diagnostic::{describe, Diagnostic};
@@ -387,7 +387,7 @@ fn read_unread(core: &mut Core, answers: &mut Vec<Answer>) -> Vec<String> {
             if core.document(path).is_some() || core.failed_reads.contains_key(path) {
                 continue;
             }
-            let outcome = core.source.read(path);
+            let outcome = core.source.read(path).map(Arc::<str>::from);
             answers.push(Answer::read(path, &outcome));
             match outcome {
                 Ok(text) => {
@@ -423,7 +423,7 @@ fn read_root(core: &mut Core, path: &str, answers: &mut Vec<Answer>) -> Result<(
         }));
     }
     let resolved = paths.into_iter().next().unwrap();
-    let outcome = core.source.read(&resolved);
+    let outcome = core.source.read(&resolved).map(Arc::<str>::from);
     answers.push(Answer::read(&resolved, &outcome));
     let text = outcome.map_err(|e| fail(e.0))?;
     core.make_document(resolved, text);
@@ -459,15 +459,15 @@ pub(crate) struct ExpansionData {
     pub top_unreadable: Vec<usize>,
 }
 
-/// A loaded graph: its core, its binding, its diagnostics and its expansion, and the answers its load got with the
-/// version they give (spec 6.11). Immutable.
+/// A loaded graph: its core, its binding, its diagnostics and its expansion, and the answers its load got (spec 6.11),
+/// whose version is hashed when first asked for. Immutable.
 pub(crate) struct GraphData {
     pub core: Core,
     pub binding: Binding,
     pub diagnostics: Vec<LocatedDiagnostic>,
     pub expansion: ExpansionData,
     pub answers: Vec<Answer>,
-    pub version: String,
+    pub version: OnceLock<String>,
 }
 
 impl GraphData {
@@ -486,15 +486,20 @@ impl GraphData {
         }
         diagnostics.extend(binding.diagnostics.iter().cloned());
         let expansion = fill(&core, &binding);
-        let version = answers::version_of(&answers);
         GraphData {
             core,
             binding,
             diagnostics,
             expansion,
             answers,
-            version,
+            version: OnceLock::new(),
         }
+    }
+
+    /// The version (spec 6.11): the answers' fingerprint, hashed on first use and kept.
+    pub(crate) fn version(&self) -> &str {
+        self.version
+            .get_or_init(|| answers::version_of(&self.answers))
     }
 
     pub(crate) fn exp(&self, id: ExpId) -> &ExpNode {
@@ -615,4 +620,37 @@ pub fn format_diagnostic(diagnostic: &LocatedDiagnostic, graph: Option<&Document
         out.push_str(&step.to_string());
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, RwLock};
+
+    use super::answers::Answer;
+    use super::Processor;
+    use crate::io::memory_source;
+
+    /// A plain load hashes nothing: the version is computed when first asked for, then kept; and each read's text is
+    /// held once, shared by the document's saved text and the load's answer.
+    #[test]
+    fn the_version_is_hashed_on_first_use_and_each_text_is_held_once() {
+        let files = Arc::new(RwLock::new(BTreeMap::from([(
+            "main.conf".to_string(),
+            "x 1;\n".to_string(),
+        )])));
+        let graph = Processor::new(memory_source(files), vec![])
+            .load("main.conf")
+            .unwrap();
+        assert!(graph.0.version.get().is_none());
+        let version = graph.version().to_string();
+        assert_eq!(graph.0.version.get(), Some(&version));
+        let Some(Answer::Read {
+            text: Some(text), ..
+        }) = graph.0.answers.get(1)
+        else {
+            panic!("the root's read answer");
+        };
+        assert!(Arc::ptr_eq(text, &graph.0.core.documents[0].saved));
+    }
 }

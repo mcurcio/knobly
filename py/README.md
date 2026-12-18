@@ -110,8 +110,8 @@ a rendered block (directives) are each a `Sequence` (iterate, `len`, `block[i]`,
   out of the loop close it too. Each load takes the watch's own `overrides`, checked when it is made (`watch`
   raises at once what `load` would); a `set_override` on a handed-over graph is not carried. A memory source has
   no notices: a program that changes its map calls `check()`. `file_notices()` (`knobly[watch]`, on `watchdog`'s
-  `Observer`) watches the directories of what the last load read: a file closed after writing, moved, created or
-  deleted is `finished`; one modified is `changed`.
+  `Observer`) watches the directories of what the last load read: a file closed after writing, or moved into a
+  watched name, is `finished`; one modified, created, deleted or moved away is `changed`.
 
   ```python
   from knobly.files import file_notices, file_source

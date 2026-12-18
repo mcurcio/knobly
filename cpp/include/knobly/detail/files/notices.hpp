@@ -1,10 +1,12 @@
 // file_notices (spec 4.3, 4.4): change notices from the local filesystem's own notices. On Linux, inotify written by
 // hand (a system header, no library; owner, 2026-12-18, Q1 "A"): each start opens one inotify descriptor, watches
 // the directory of every target (not recursive), and runs one reader thread that waits in poll() on it and on an
-// eventfd that close() writes to stop it. IN_CLOSE_WRITE, IN_MOVED_TO, IN_MOVED_FROM, IN_CREATE and IN_DELETE of a
-// name of interest are "finished"; IN_MODIFY is not asked for, so nothing is "changed" (the watch's two-looks rule
-// covers what the notices miss). Elsewhere the notices never fire, and the watch looks every check seconds. A failure
-// (no inotify, a directory that cannot be watched) gives fewer notices, never an error (spec 4.4). Package-internal.
+// eventfd that close() writes to stop it. IN_CLOSE_WRITE and IN_MOVED_TO of a name of interest (a write closed, a
+// rename into place: the end of a save) are "finished"; IN_CREATE, IN_DELETE and IN_MOVED_FROM of one (the middle of a
+// save: a file created still empty, removed, moved aside) and IN_Q_OVERFLOW (events lost) are "changed", which the
+// watch loads only once two looks agree. IN_MODIFY is not asked for: the close after it says more. Elsewhere the
+// notices never fire, and the watch looks every check seconds. A failure (no inotify, a directory that cannot be
+// watched) gives fewer notices, never an error (spec 4.4). Package-internal.
 #ifndef KNOBLY_DETAIL_FILES_NOTICES_HPP
 #define KNOBLY_DETAIL_FILES_NOTICES_HPP
 
@@ -105,6 +107,10 @@ struct inotify_descriptors {
 /// on that thread itself); the destructor closes. Safe from any thread, more than once.
 class inotify_handle final : public ::knobly::notice_handle {
 public:
+    /// The events that end a save: a write closed, a rename into place. The rest of `mask` only changes a file.
+    static constexpr std::uint32_t finished_mask = IN_CLOSE_WRITE | IN_MOVED_TO;
+    static constexpr std::uint32_t mask = finished_mask | IN_MOVED_FROM | IN_CREATE | IN_DELETE | IN_ONLYDIR;
+
     inotify_handle(std::shared_ptr<inotify_descriptors> fds, std::map<int, notice_interest> watches,
                    ::knobly::notify notify)
         : fds_(fds) {
@@ -131,8 +137,9 @@ public:
     }
 
 private:
-    /// Waits for events until the stop descriptor is written; notifies "finished" once per batch that names a file of
-    /// interest. The descriptors are the handle's, closed after this returns.
+    /// Waits for events until the stop descriptor is written; notifies once per batch that names a file of interest
+    /// (or lost events), with the strongest kind in it: "finished" over "changed". The descriptors are the handle's,
+    /// closed after this returns.
     static void read_events(int inotify, int stop, const std::map<int, notice_interest>& watches,
                             const ::knobly::notify& notify) {
         alignas(struct inotify_event) char buffer[16384];
@@ -161,22 +168,32 @@ private:
                 return;
             }
             bool finished = false;
+            bool changed = false;
             for (std::size_t at = 0; at + sizeof(struct inotify_event) <= static_cast<std::size_t>(got);) {
                 struct inotify_event event;
                 std::memcpy(&event, buffer + at, sizeof event);
                 const char* name = buffer + at + sizeof event;
                 at += sizeof event + event.len;
-                const auto found = watches.find(event.wd);
-                if (event.len == 0 || found == watches.end()) {
+                if ((event.mask & IN_Q_OVERFLOW) != 0) {
+                    changed = true;  // events were lost: anything may have changed
                     continue;
                 }
-                if (found->second.wants(std::string_view(name, ::strnlen(name, event.len)))) {
+                const auto found = watches.find(event.wd);
+                if (event.len == 0 || found == watches.end() ||
+                    !found->second.wants(std::string_view(name, ::strnlen(name, event.len)))) {
+                    continue;
+                }
+                if ((event.mask & finished_mask) != 0) {
                     finished = true;
+                } else {
+                    changed = true;
                 }
             }
-            if (finished) {
+            if (finished || changed) {
+                const ::knobly::notice_kind kind =
+                    finished ? ::knobly::notice_kind::finished : ::knobly::notice_kind::changed;
                 // The watch's notify does not raise; if a program's did, its notices would simply stop here.
-                if (::knobly::detail::catch_exception([&] { notify(::knobly::notice_kind::finished); })) {
+                if (::knobly::detail::catch_exception([&] { notify(kind); })) {
                     return;
                 }
             }
@@ -199,11 +216,10 @@ public:
         if (inotify < 0) {
             return std::make_shared<quiet_notice_handle>();
         }
-        constexpr std::uint32_t mask =
-            IN_CLOSE_WRITE | IN_MOVED_TO | IN_MOVED_FROM | IN_CREATE | IN_DELETE | IN_ONLYDIR;
         std::map<int, notice_interest> watches;
         for (auto& [directory, interest] : interest_of(targets)) {
-            const int wd = ::inotify_add_watch(inotify, directory.empty() ? "." : directory.c_str(), mask);
+            const int wd =
+                ::inotify_add_watch(inotify, directory.empty() ? "." : directory.c_str(), inotify_handle::mask);
             if (wd < 0) {
                 continue;  // a missing directory: the watch's clock covers it
             }

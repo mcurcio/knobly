@@ -2,8 +2,8 @@
 
 A Rust crate with no dependencies by default: the syntax layer, the low level's read side (load, the document graph,
 the expansion, the watch) and the rendered tree, with the include extension and a file source. The optional cargo
-feature `watch` adds one dependency, [notify](https://crates.io/crates/notify), for the file system's change notices. It has the layers TypeScript, Python
-and C++ have, with the same names in snake_case. The user guide is
+feature `watch` adds one dependency, [notify](https://crates.io/crates/notify) (with its types crate), for the file
+system's change notices. It has the layers TypeScript, Python and C++ have, with the same names in snake_case. The user guide is
 [https://mcurcio.github.io/knobly/](https://mcurcio.github.io/knobly/).
 
 | Module | What it holds |
@@ -110,17 +110,17 @@ it closes the watch and waits for its thread. In this form the source and the no
 
 Without notices the watch looks every `check_seconds` (0.5 s by default) and loads a change once two looks in a row
 agree. `WatchOptions::notices` takes a `ChangeNotices` (`knobly::io`), which makes a look come at once;
-`knobly::files::file_notices()`, behind the cargo feature `watch`, gives the file system's own:
+`knobly::files::file_notices()`, behind the cargo feature `watch`, gives the file system's own (a write closed or a
+rename into a watched name says the write finished; a create, a remove or a rename away only that something changed):
 
 ```toml
 [dependencies]
 knobly = { git = "https://github.com/mcurcio/knobly", rev = "<commit>", features = ["watch"] }
 ```
 
-The feature uses notify 8.2.0, the newest whose `rust-version` is at or below this crate's (1.83): its later patch
-releases need Rust 1.85 or 1.88. A program built with an older Rust resolves it with Cargo's MSRV-aware fallback
-(`CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback`, Cargo 1.84 or later), or pins it with `cargo update -p notify
---precise 8.2.0` (a stated cost of an optional dependency).
+The feature pins notify 8.2.0 and its types crate notify-types 2.0.0 exactly (`=`), the newest whose `rust-version` is
+at or below this crate's (1.83): their later releases need Rust 1.85 to 1.91. So a program that takes the crate from
+git builds on 1.83 whatever its own resolution picks. The cost: a program cannot use a newer notify beside it.
 
 ## Rust-specific choices (proposed, pending the owner)
 

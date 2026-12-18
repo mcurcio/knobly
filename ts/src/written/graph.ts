@@ -38,6 +38,7 @@ export class DocumentGraph implements api.DocumentGraph, DocumentHost, ReadLedge
     | undefined;
   private loadAnswers: readonly Answer[] = [];
   private loadVersion: string | undefined;
+  private hasLoaded = false;
   private rootDocument: Document | undefined;
 
   /**
@@ -60,14 +61,15 @@ export class DocumentGraph implements api.DocumentGraph, DocumentHost, ReadLedge
   }
 
   get version(): string {
-    if (this.loadVersion === undefined) throw new Error("the graph has no version until its load ends");
+    if (!this.hasLoaded) throw new Error("the graph has no version until its load ends");
+    this.loadVersion ??= versionOf(this.loadAnswers); // hashed when first asked for, then kept
     return this.loadVersion;
   }
 
-  /** Its load ended: keep the answers it got, and fix the version they give. Called once, by the load. */
+  /** Its load ended: keep the answers it got, which fix its version. Called once, by the load. */
   loaded(answers: readonly Answer[]): void {
     this.loadAnswers = answers;
-    this.loadVersion = versionOf(answers);
+    this.hasLoaded = true;
   }
 
   get root(): Document {

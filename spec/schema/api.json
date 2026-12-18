@@ -231,7 +231,7 @@
       ],
       "sort": "tag",
       "tag of": [],
-      "doc": "what a change notice says: finished, a write finished (a file closed after writing, renamed into place, created or deleted), so the watch loads at once; changed, something changed and its writer may still be writing, so the watch waits until two looks agree"
+      "doc": "what a change notice says: finished, a write finished (a file closed after writing, or renamed into a watched name), so the watch loads at once; changed, something changed and its writer may still be writing, so the watch waits until two looks agree"
     },
     "watch event kind": {
       "layer": "written",

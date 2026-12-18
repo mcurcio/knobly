@@ -40,7 +40,7 @@ def init(
     graph._failed = {}
     graph._revision = 0
     graph._cache = None
-    graph._answers = ()
+    graph._answers = None
     graph._fingerprint = None
     for name, text, values in check_overrides(overrides, member="load"):
         graph._override_values[name] = values
@@ -60,10 +60,19 @@ def check_overrides(
 
 
 def loaded(graph: DocumentGraph, answers: tuple[Answer, ...]) -> None:
-    """Its load ended: keep the answers it got (what a watch looks at again), and fix the version they give (spec
-    6.11). Called once, by the load."""
+    """Its load ended: keep the answers it got (what a watch looks at again, and the version they give, hashed when
+    first asked for: spec 6.11). Called once, by the load."""
     graph._answers = answers
-    graph._fingerprint = _answers.version_of(answers)
+
+
+def version(graph: DocumentGraph) -> str:
+    """The graph's version: the fingerprint of its load's answers, computed on first use and kept. Two threads that
+    ask at once compute the same text. Raises RuntimeError before its load ends."""
+    if graph._fingerprint is None:
+        if graph._answers is None:
+            raise RuntimeError("the graph has no version until its load ends")
+        graph._fingerprint = _answers.version_of(graph._answers)
+    return graph._fingerprint
 
 
 def check_override(name: object, text: object, *, member: str, parameter: str) -> _bind.OverrideValues:

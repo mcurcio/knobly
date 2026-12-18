@@ -22,6 +22,7 @@ from knobly.written import _answers, _watch
 from knobly.written._answers import Answer, read_answer, resolve_answer, version_of
 
 TIMEOUT = 10  # seconds: only a broken watch ever waits this long
+REAL_WAIT = _watch._wait  # the watch's own clock, before the fake one below replaces it
 
 # --- the shared version cases (conformance/watch/version.json) -------------------------------------------------------
 
@@ -71,6 +72,29 @@ def test_the_version_is_fixed_at_load_edits_read_and_save_leave_it_alone() -> No
     graph.save(vl.memory_writer(files))
     assert files["main.conf"] == "x 2;\n"
     assert graph.version == version
+
+
+def test_the_version_is_computed_on_first_read_once_and_a_late_read_gives_the_loads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files = {"main.conf": "x 1;\n"}
+    expected = written.Processor(source=vl.memory_source(dict(files))).load("main.conf").version
+    calls: list[int] = []
+    real = _answers.version_of
+
+    def counting(answers: Any) -> str:
+        calls.append(1)
+        return real(answers)
+
+    monkeypatch.setattr(_answers, "version_of", counting)
+    graph = written.Processor(source=vl.memory_source(files)).load("main.conf")
+    assert calls == []  # a plain load hashes nothing
+    graph.root.replace_with_text(vl.text("x 2;\n"))
+    graph.read()
+    graph.save(vl.memory_writer(files))
+    assert graph.version == expected  # read first after the edits: still the load's
+    assert graph.version == expected
+    assert calls == [1]
 
 
 def test_the_version_is_sha256_over_the_encoding() -> None:
@@ -468,6 +492,29 @@ def test_the_real_clock_waits_check_seconds(watches: list[written.Watch], monkey
     assert loaded(next(events)).root.text == "x 2;\n"  # two clock looks that agree
     assert seen and set(seen) == {2.0}
     assert written.Processor(source=vl.memory_source(files)).watch("main.conf")._check_seconds == 0.5
+
+
+def test_a_check_seconds_longer_than_the_platform_can_wait_still_waits_for_a_reason(
+    watches: list[written.Watch], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waiting = threading.Event()
+
+    def wait(condition: threading.Condition, seconds: float) -> None:
+        waiting.set()  # the condition is held until the real wait releases it, so the check below comes inside it
+        REAL_WAIT(condition, seconds)
+
+    monkeypatch.setattr(_watch, "_wait", wait)
+    files = {"main.conf": "x 1;\n"}
+    seconds = threading.TIMEOUT_MAX * 10
+    watch = written.Processor(source=vl.memory_source(files)).watch("main.conf", check_seconds=seconds)
+    watches.append(watch)
+    events = iter(watch)
+    next(events)
+    pending = step(events)
+    assert waiting.wait(TIMEOUT)
+    files["main.conf"] = "x 2;\n"
+    watch.check()
+    assert loaded(pending.result(TIMEOUT)).root.text == "x 2;\n"
 
 
 def test_it_reads_nothing_until_the_first_event_is_asked_for(watch_of: WatchOf) -> None:

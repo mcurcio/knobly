@@ -28,14 +28,15 @@ from knobly._api.kinds import NoticeKind
 from knobly._glob import glob_pattern, has_glob
 from knobly.files import spec_path
 
-# What each watchdog event says (spec 4.4): a write finished (closed after writing, moved, created, deleted) or
-# something changed while its writer may still be writing (modified). Others (opened, closed without writing, a
+# What each watchdog event says (spec 4.4): a write finished (closed after writing; a move into a name of interest,
+# judged by its destination in _Handler) or something changed while its writer may still be writing (modified,
+# created, deleted, or moved away: the middle of a save, never its end). Others (opened, closed without writing, a
 # metadata change) say nothing about the text.
 _KINDS = {
     EVENT_TYPE_CLOSED: NoticeKind.FINISHED,
     EVENT_TYPE_MOVED: NoticeKind.FINISHED,
-    EVENT_TYPE_CREATED: NoticeKind.FINISHED,
-    EVENT_TYPE_DELETED: NoticeKind.FINISHED,
+    EVENT_TYPE_CREATED: NoticeKind.CHANGED,
+    EVENT_TYPE_DELETED: NoticeKind.CHANGED,
     EVENT_TYPE_MODIFIED: NoticeKind.CHANGED,
 }
 
@@ -74,7 +75,13 @@ class FileNotices:
             # cannot be watched otherwise makes start raise, which the watch ignores the same way.
             if os.path.isdir(directory):
                 observer.schedule(handler, directory, recursive=False)
-        observer.start()
+        try:
+            observer.start()
+        except BaseException:
+            # The observer starts its emitters one at a time; when one fails, those already started would run on
+            # (and the watch starts notices after every load). Stopping the observer stops and joins them.
+            observer.stop()
+            raise
         return _Handle(observer)
 
 
@@ -91,9 +98,15 @@ class _Handler(FileSystemEventHandler):
         kind = _KINDS.get(event.event_type)
         if kind is None or event.is_directory:
             return
-        # A move is of interest by either name: renamed into place (its destination) or away (as a delete is).
-        paths = (event.src_path, event.dest_path) if event.event_type == EVENT_TYPE_MOVED else (event.src_path,)
-        if any(self._of_interest(os.fsdecode(p)) for p in paths if p):
+        if event.event_type == EVENT_TYPE_MOVED:
+            # Judged by its destination: renamed into a name of interest is a finished save; renamed away from one
+            # only changed it (as a delete does).
+            if event.dest_path and self._of_interest(os.fsdecode(event.dest_path)):
+                self._notify(NoticeKind.FINISHED)
+            elif self._of_interest(os.fsdecode(event.src_path)):
+                self._notify(NoticeKind.CHANGED)
+            return
+        if self._of_interest(os.fsdecode(event.src_path)):
             self._notify(kind)
 
     def _of_interest(self, path: str) -> bool:

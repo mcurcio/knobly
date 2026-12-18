@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -73,14 +74,14 @@ inline ::knobly::written::document_graph new_graph(
 
 /// What one load gave: the graph, or the read error that ended it; with the answers it got either way (spec 6.11).
 struct load_result {
-    std::vector<answer> answers;
+    std::shared_ptr<const std::vector<answer>> answers;
     std::optional<::knobly::written::document_graph> graph;
     std::optional<::knobly::read_error> error;
     std::exception_ptr thrown;  // the read error as raised, its cause nested
 };
 
-/// One load, recording every question it asked the source and the answer, in order, and fixing the graph's version
-/// from them. A read error is the result's; any other failure raises.
+/// One load, recording every question it asked the source and the answer, in order; they fix the graph's version. A
+/// read error is the result's; any other failure raises.
 inline load_result load_recorded(const processor_node* state, std::string_view path,
                                  const ::knobly::ordered_map<std::string, ::knobly::config_text>& overrides) {
     ::knobly::written::document_graph graph = new_graph(state, overrides);
@@ -89,7 +90,7 @@ inline load_result load_recorded(const processor_node* state, std::string_view p
     const std::exception_ptr error = ::knobly::detail::catch_exception([&] { read_root(core, path); });
     core->loading = false;
     load_result result;
-    result.answers = std::move(core->answers);  // the graph keeps only the version they give
+    result.answers = std::make_shared<const std::vector<answer>>(std::exchange(core->answers, {}));
     if (error) {
         result.thrown = error;
         if (!::knobly::detail::when_caught<::knobly::read_error>(
@@ -98,7 +99,7 @@ inline load_result load_recorded(const processor_node* state, std::string_view p
         }
         return result;
     }
-    core->load_version = version_of(result.answers);
+    core->load_answers = result.answers;  // shared, not copied: the version is hashed from them when first asked for
     result.graph = std::move(graph);
     return result;
 }

@@ -31,7 +31,7 @@ export function knobly(options: ProcessorOptions): Processor {
   }
   const watch = (member: string, root: string, options: WatchOptions | undefined): Watch => {
     requireText(root, member, "root");
-    const overrides = options?.overrides ?? {};
+    const overrides = { ...options?.overrides }; // the watch's own: a later change to the program's object is not carried
     checkOverrides(overrides, member); // raised now, as load would raise them (spec 6.11)
     const checkSeconds = checkSecondsOf(options?.checkSeconds);
     const load = (): Promise<LoadResult> => loadRecorded(source, extensions, root, overrides);

@@ -71,10 +71,13 @@ pub fn file_source() -> Arc<dyn DocumentSource> {
 /// Change notices from the local file system (spec 4.3, 4.4), through the `notify` crate (inotify on Linux, FSEvents on
 /// macOS, ReadDirectoryChangesW on Windows). Each start watches the directory of every target, not its
 /// subdirectories, and notifies for a name of interest: a file read, a file a path spec names, or a name a glob
-/// matches. A write closed, a rename, a create or a delete (`Access(Close(Write))`, `Modify(Name(_))`, `Create`,
-/// `Remove`) is [`NoticeKind::Finished`](crate::NoticeKind::Finished); any other `Modify` is
-/// [`NoticeKind::Changed`](crate::NoticeKind::Changed). A directory that cannot be watched (a missing one) gives no
-/// notices: the watch looks every check anyway. Only with the cargo feature `watch`.
+/// matches. A write closed (`Access(Close(Write))`) or a rename into a name of interest (`Modify(Name(To))`, or the
+/// destination of `Modify(Name(Both))`) is [`NoticeKind::Finished`](crate::NoticeKind::Finished): the end of a save.
+/// Any other `Modify`, a `Create`, a `Remove`, and a rename away from a name (`Modify(Name(From))`, the source of
+/// `Both`, or `Name(Any)` where the platform cannot tell the direction) is
+/// [`NoticeKind::Changed`](crate::NoticeKind::Changed): the middle of a save, which the watch takes only once two
+/// looks agree, as is an overflow of the platform's queue (a rescan). A directory that cannot be watched (a missing one) gives no notices: the watch looks every check
+/// anyway. Only with the cargo feature `watch`.
 #[cfg(feature = "watch")]
 pub fn file_notices() -> Arc<dyn crate::io::ChangeNotices> {
     Arc::new(notices::FileNotices)
@@ -85,7 +88,7 @@ mod notices {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
-    use notify::event::{AccessKind, AccessMode, EventKind, ModifyKind};
+    use notify::event::{AccessKind, AccessMode, EventKind, ModifyKind, RenameMode};
     use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
     use crate::io::{
@@ -121,13 +124,19 @@ mod notices {
         std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
     }
 
-    fn kind_of(kind: &EventKind) -> Option<NoticeKind> {
+    /// What an event says about its path at `index`: a write finished there (closed after writing, or renamed into
+    /// it: a rename's `Both` lists the source, then the destination), or it changed (written, created, removed,
+    /// renamed away: the middle of a save). Access without a write says nothing about the text.
+    fn kind_of(kind: &EventKind, index: usize) -> Option<NoticeKind> {
         match kind {
             EventKind::Access(AccessKind::Close(AccessMode::Write))
-            | EventKind::Modify(ModifyKind::Name(_))
-            | EventKind::Create(_)
-            | EventKind::Remove(_) => Some(NoticeKind::Finished),
-            EventKind::Modify(_) => Some(NoticeKind::Changed),
+            | EventKind::Modify(ModifyKind::Name(RenameMode::To)) => Some(NoticeKind::Finished),
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)) if index == 1 => {
+                Some(NoticeKind::Finished)
+            }
+            EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_) => {
+                Some(NoticeKind::Changed)
+            }
             _ => None,
         }
     }
@@ -180,10 +189,12 @@ mod notices {
                     let Ok(event) = event else {
                         return;
                     };
-                    let Some(kind) = kind_of(&event.kind) else {
+                    if event.need_rescan() {
+                        // The platform's queue overflowed: anything may have changed.
+                        notify(NoticeKind::Changed);
                         return;
-                    };
-                    let of_interest = event.paths.iter().any(|path| {
+                    }
+                    let of_interest = |path: &Path| {
                         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
                             return false;
                         };
@@ -195,8 +206,16 @@ mod notices {
                         interest
                             .get(&key(parent))
                             .is_some_and(|i| i.matches(&name.to_string_lossy()))
-                    });
-                    if of_interest {
+                    };
+                    // The strongest kind among the paths of interest (finished over changed).
+                    let kind = event
+                        .paths
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, path)| of_interest(path))
+                        .filter_map(|(index, _)| kind_of(&event.kind, index))
+                        .max_by_key(|kind| matches!(kind, NoticeKind::Finished));
+                    if let Some(kind) = kind {
                         notify(kind);
                     }
                 })

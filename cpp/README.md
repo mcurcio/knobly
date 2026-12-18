@@ -96,9 +96,10 @@ last event sent. An event is a `loaded_event` (`graph()`, whose `version()` diff
 `unreadable_event` (`error()`, the `read_error` for the root); more kinds may be added, so handle a kind you do not
 know (an exhaustive `visit` breaks when one is added). Nothing is read until the first `next()`. The watch looks at
 what the last load read every `check_seconds` (a `std::chrono` duration, default 0.5 s), and at once on `check()` or
-a notice from `.notices` (for files, `knobly::files::file_notices()`: Linux inotify, none elsewhere); a change loads
-at once after `check()` or a notice that a write finished, otherwise when two looks in a row agree, so a save caught
-half written is not handed over. `check()` and `close()` are safe from any thread, also while another waits in
+a notice from `.notices` (for files, `knobly::files::file_notices()`: Linux inotify, none elsewhere; a write closed
+or a rename into a watched name says the write finished, a create, delete or rename away only that something
+changed); a change loads at once after `check()` or a notice that a write finished, otherwise when two looks in a row
+agree, so a save caught half written is not handed over. `check()` and `close()` are safe from any thread, also while another waits in
 `next()`; `close()` ends a waiting `next()` at once, and no event comes after it. The last handle's destructor closes
 the watch. **Precondition:** do not destroy the handle another thread is calling `next()` on (as with
 `std::thread`): close it, and destroy it after that thread has returned. Every loaded graph has a `version()`: the

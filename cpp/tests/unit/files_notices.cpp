@@ -1,8 +1,9 @@
 // files::file_notices() (spec 4.4) against the real filesystem, in a fresh directory under the build tree: a write in
-// place, a save by rename and a new file a glob matches each give a "finished" notice; a file of no interest gives
-// none; and a watch over the file source with an hour between looks sees a save through the notices alone. Linux
-// only (inotify); elsewhere the notices never fire, which the last case checks. A wait for a notice is bounded only
-// so a broken build fails instead of hanging.
+// place, a save by rename and a new file a glob matches each give a "finished" notice (a new file a "changed" one
+// first, when it is created); a delete and a rename away from a name of interest give only "changed" (the middle of a
+// save, never its end); a file of no interest gives none; and a watch over the file source with an hour between looks
+// sees a save through the notices alone. Linux only (inotify); elsewhere the notices never fire, which the last case
+// checks. A wait for a notice is bounded only so a broken build fails instead of hanging.
 #include <knobly/extensions.hpp>
 #include <knobly/files.hpp>
 #include <knobly/written.hpp>
@@ -66,14 +67,23 @@ struct recorder {
             wake.notify_all();
         };
     }
-    /// Whether a notice came (within the bound), then forgets what came.
+    /// Whether a "finished" notice came (within the bound), then forgets what came.
     bool came() {
         std::unique_lock<std::mutex> lock(mutex);
-        const bool got = wake.wait_for(lock, 5s, [&] { return !kinds.empty(); });
-        const bool all_finished =
-            std::all_of(kinds.begin(), kinds.end(), [](vl::notice_kind k) { return k == vl::notice_kind::finished; });
+        const auto finished = [&] {
+            return std::find(kinds.begin(), kinds.end(), vl::notice_kind::finished) != kinds.end();
+        };
+        const bool got = wake.wait_for(lock, 5s, finished);
         kinds.clear();
-        return got && all_finished;
+        return got;
+    }
+    /// The first notice that came (within the bound; empty if none).
+    std::optional<vl::notice_kind> first() {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (!wake.wait_for(lock, 5s, [&] { return !kinds.empty(); })) {
+            return std::nullopt;
+        }
+        return kinds.front();
     }
     /// Forgets every notice, once none has come for a while: one save can give several (a create, then a close).
     void settle() {
@@ -108,7 +118,12 @@ TEST_CASE("file notices: a write in place, a save by rename and a new glob match
     dir.write("main.conf.tmp", "x 3;\n");
     CHECK(std::rename(dir.path("main.conf.tmp").c_str(), dir.path("main.conf").c_str()) == 0);  // IN_MOVED_TO
     CHECK(seen.came());
-    dir.write("parts/a.conf", "a;\n");  // IN_CREATE of a glob match
+    seen.settle();
+    {
+        std::ofstream created(dir.path("parts/a.conf"), std::ios::binary);  // IN_CREATE of a glob match: "changed"
+        CHECK(seen.first() == vl::notice_kind::changed);
+        created << "a;\n";
+    }  // IN_CLOSE_WRITE
     CHECK(seen.came());
     seen.settle();
     dir.write("other.txt", "+");  // no interest
@@ -118,6 +133,28 @@ TEST_CASE("file notices: a write in place, a save by rename and a new glob match
     handle->close();
     dir.write("main.conf", "x 4;\n");
     CHECK(seen.none_within(200ms));  // closed: no more notices
+}
+
+TEST_CASE("file notices: a delete and a rename away from a name of interest are only changed", "[notices]") {
+    const scratch dir("away");
+    dir.write("main.conf", "x 1;\n");
+    dir.write("other.conf", "o;\n");
+    const vl::notice_targets targets({dir.path("main.conf"), dir.path("other.conf")}, {});
+    {
+        recorder seen;
+        const auto handle = vl::files::file_notices()->start(targets, seen.notify());
+        // The first half of a save that moves the old file aside (vim's backup): IN_MOVED_FROM.
+        REQUIRE(std::rename(dir.path("main.conf").c_str(), dir.path("main.conf~").c_str()) == 0);
+        CHECK(seen.first() == vl::notice_kind::changed);
+        handle->close();
+    }
+    {
+        recorder seen;
+        const auto handle = vl::files::file_notices()->start(targets, seen.notify());
+        REQUIRE(std::remove(dir.path("other.conf").c_str()) == 0);  // IN_DELETE
+        CHECK(seen.first() == vl::notice_kind::changed);
+        handle->close();
+    }
 }
 
 TEST_CASE("file notices drive a watch: a save shows without waiting for the next look", "[notices]") {

@@ -13,6 +13,7 @@ import contextlib
 import enum
 import math
 import threading
+import time
 from collections.abc import Callable, Iterator
 from types import TracebackType
 from typing import final
@@ -48,8 +49,13 @@ def check_seconds_of(value: object) -> float:
 
 
 def _wait(condition: threading.Condition, seconds: float) -> None:
-    """Wait on ``condition`` (held) for a notify or ``seconds``: the watch's clock. One seam, for the tests' clock."""
-    condition.wait(seconds)
+    """Wait on ``condition`` (held) for a notify or ``seconds``: the watch's clock. One seam, for the tests' clock.
+    A wait longer than the platform's lock can take (``threading.TIMEOUT_MAX``, about 292 years on Linux; any finite
+    check seconds is allowed) is waited in pieces."""
+    deadline = time.monotonic() + seconds
+    while (remaining := deadline - time.monotonic()) > 0:
+        if condition.wait(min(remaining, threading.TIMEOUT_MAX)):
+            return
 
 
 class _Notices:

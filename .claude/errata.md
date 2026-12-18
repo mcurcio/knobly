@@ -1195,3 +1195,53 @@ Readings of spec 4.4, 6.11 and contract 6 for the Rust binding, each the closest
   the watch's own overrides. The shared `loads` cases are checked by each loaded graph's `version()` (the recorded
   answers are internal, and the layer check keeps the include extension out of the crate's own tests); the crate's
   unit test hashes every answer list of the fixture, the loads' included.
+## 2026-12-18, the watch: review fixes (PR #27)
+
+### Review fixes
+
+Readings and findings of the review fixes on the watch; each revisable, none the owner's.
+
+- **F1, finished narrowed (spec 4.4, departs from the build spec).** The build spec and the first spec text listed
+  "created or deleted" (and C++/Python a rename away) among the notices that say a write finished. A reviewer's probe
+  showed the cost: a vim-style save (old file renamed aside, new one written) gave LOADED, UNREADABLE, LOADED, and a
+  delete-then-write handed over an empty file. The owner's Q2 answer is "a notice that says a write finished loads at
+  once"; a create, a delete or a rename away does not say that, so it is now `changed` in every binding: only a close
+  after writing and a rename into a watched name are `finished` (inotify `IN_CLOSE_WRITE`, `IN_MOVED_TO`; notify
+  `Access(Close(Write))`, `Modify(Name(To))`, the destination of `Name(Both)`; watchdog `FileClosedEvent`, and
+  `FileMovedEvent` by its destination). C++ now asks inotify for `IN_CREATE`, `IN_DELETE`, `IN_MOVED_FROM` as
+  `changed` and notifies `changed` on `IN_Q_OVERFLOW`; Rust notifies `changed` on a rescan (notify's overflow), as
+  Python already did on `events_lost`. A stated cost: on macOS, FSEvents reports a rename as `Name(Any)` (no
+  direction), so a save by rename there is `changed` and waits for two looks; the same holds for a file created and
+  closed in one inotify read in C++ (one batch, the strongest kind: `finished`), which is correct, as the close ends
+  it. The build spec (frozen) still lists the old mapping: it is superseded by spec 4.4.
+- **F2, 6.11 step 3 corrected.** "A save caught half done is handed over only if its writer pauses longer than check
+  seconds" holds on the clock path only. With notices, two `changed` notices can bring two agreeing looks within
+  moments, and a `finished` notice from any watched file loads the whole set (a multi-file save can show its first
+  file first). The spec and the guide page now say so as a stated cost; no mechanism was added.
+- **F3, long check seconds.** Python waits in pieces of at most `threading.TIMEOUT_MAX` (a larger wait raised
+  OverflowError); TypeScript re-arms its timer in pieces of at most 2^31-1 ms (Node fires a longer one at once). C++
+  already capped each wait at 10^6 s (C7); Rust's `Condvar::wait_timeout` takes any `Duration`.
+- **F4, TypeScript `done`.** The watcher attaches a no-op catch to `done`, so a listener's error nobody awaits is no
+  unhandled rejection; a program that awaits `done` still gets the rejection. `processor.watch` copies `overrides`
+  (`{ ...overrides }`), as the other bindings do.
+- **F5, Python notices leak (the suspicion, real).** watchdog's `Observer.start` starts its emitters one at a time; when
+  one fails (a directory gone between the check and the start, a watch limit), those already started kept running,
+  and the watch restarts notices after every load. A probe leaked 34 threads in six failed starts. `start` now stops
+  the observer (which stops and joins its emitters) before it re-raises.
+- **F6, C++ watcher thread id (no red test).** The watcher's thread id now lives in `watcher_state` under its mutex,
+  set by the thread before the listener runs; `wait()` and the node's destructor read only that. Reading the moved-in
+  `std::thread` from the listener was already ordered in every program that synchronizes the hand-over of the
+  handle (the destructor by the view count's acq_rel), so no test can show the race without a racy test; the TSan
+  build of tests/unit/watch.cpp is clean.
+- **F7, notify pinned.** `notify = "=8.2.0"` and `notify-types = "=2.0.0"` (both optional, in the feature): pinning
+  notify alone was not enough, since notify 8.2.0 asks for `notify-types = "2.0.0"`, a caret that resolves 2.3.1 (Rust
+  1.91). A probe crate with a fresh resolution under Rust 1.83 now builds. Cost: no newer notify beside the crate.
+- **F8, version on first use.** Every binding hashes the version when it is first read and keeps it; a plain load
+  hashes nothing. TypeScript and Python keep the answers (shared strings). Rust's read answers hold the text as an
+  `Arc<str>` shared with the document's saved text (one copy fewer than before the watch). C++ shares the answers
+  between the load's result and the graph (`shared_ptr`), and drops the graph's reference once the version is hashed;
+  a stated cost: a C++ graph whose version is never read keeps a second copy of each text it read for its life
+  (sharing the text with the document would need the document's own text type changed).
+- **F9, pre-existing, not changed.** With GCC at `-O1` and fortify (the TSan build), `notices.hpp`'s
+  `static_cast<void>(::write(...))` in `inotify_handle::close` trips `-Werror=unused-result`; the default build is
+  clean. Left as it was (not a finding of this review).

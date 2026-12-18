@@ -142,11 +142,11 @@ public:
             if (signal_->is_closed()) {
                 return std::nullopt;
             }
-            std::vector<answer> look = look_again(source, last_);
+            std::vector<answer> look = look_again(source, *last_);
             if (signal_->is_closed()) {
                 return std::nullopt;
             }
-            if (look == last_) {
+            if (look == *last_) {
                 previous_.reset();
             } else if (reason == look_reason::urgent || (previous_ && look == *previous_)) {
                 previous_.reset();
@@ -190,7 +190,7 @@ private:
     /// (compared exactly, never by version); unreadable never twice in a row; loaded after unreadable always.
     bool differs(const load_result& result) const {
         if (sent_loaded_ && result.graph) {
-            return result.answers != sent_answers_;
+            return *result.answers != *sent_answers_;
         }
         return sent_loaded_ || result.graph.has_value();
     }
@@ -220,7 +220,7 @@ private:
         }
         std::vector<std::string> reads;
         std::vector<::knobly::watched_spec> specs;
-        for (const answer& a : last_) {
+        for (const answer& a : *last_) {
             if (const auto* r = std::get_if<resolve_answer>(&a)) {
                 specs.emplace_back(r->spec, r->parent_path);
             } else {
@@ -276,8 +276,9 @@ private:
     std::mutex step_;
     bool started_ = false;
     bool sent_loaded_ = false;
-    std::vector<answer> sent_answers_;  // the last event's (a loaded one's)
-    std::vector<answer> last_;          // the last load's: what a look asks again
+    // Shared with the loads' graphs, never copied.
+    std::shared_ptr<const std::vector<answer>> sent_answers_;  // the last event's (a loaded one's)
+    std::shared_ptr<const std::vector<answer>> last_;          // the last load's: what a look asks again
     std::optional<std::vector<answer>> previous_;
 
     // The notices running now, with the flag their notify reads.
@@ -293,14 +294,22 @@ struct watch_node : node {
     std::shared_ptr<watch_core> core;
 };
 
-/// What a watcher's thread shares with its handle: the watch, the listener, and how it ended.
+/// What a watcher's thread shares with its handle: the watch, the listener, its thread's id, and how it ended.
 struct watcher_state {
     std::shared_ptr<watch_core> watch;
     ::knobly::written::watch_listener listener;
     std::mutex mutex;
     std::condition_variable ended_wake;
+    std::thread::id thread_id;  // under `mutex`: set by the thread itself before the listener can run
     bool ended = false;
     std::exception_ptr error;
+
+    /// Whether the caller is the watcher's own thread (inside the listener). Reads only the id, under the mutex, never
+    /// the std::thread object the starting thread assigns after the thread has begun.
+    bool on_own_thread() {
+        const std::lock_guard<std::mutex> lock(mutex);
+        return thread_id == std::this_thread::get_id();
+    }
 };
 
 /// A watcher handle's node: the last view's end closes the watcher and joins its thread, or, when that end comes on
@@ -309,8 +318,9 @@ struct watcher_node : node {
     explicit watcher_node(std::shared_ptr<watcher_state> s) : state(std::move(s)) {}
     ~watcher_node() override {
         state->watch->close();
+        // The std::thread itself is read here only: its assignment in watch_each happens before the last view ends.
         if (thread.joinable()) {
-            if (thread.get_id() == std::this_thread::get_id()) {
+            if (state->on_own_thread()) {
                 thread.detach();
             } else {
                 thread.join();
@@ -324,6 +334,10 @@ struct watcher_node : node {
 /// The pull loop, run for the program on knobly's thread: the listener with each event until the watch ends or the
 /// listener raises (which ends it, its exception kept for wait()).
 inline void run_watcher(const std::shared_ptr<watcher_state>& state) {
+    {
+        const std::lock_guard<std::mutex> lock(state->mutex);
+        state->thread_id = std::this_thread::get_id();
+    }
     const std::exception_ptr error = ::knobly::detail::catch_anything([&] {
         while (std::optional<::knobly::written::watch_event> event = state->watch->next()) {
             state->listener(*event);
@@ -409,7 +423,7 @@ KNOBLY_API void watcher::close() const { detail::node_of<detail::watcher_node>(*
 /// listener raised, if it raised
 KNOBLY_API void watcher::wait() const {
     detail::watcher_node* made = detail::node_of<detail::watcher_node>(*this);
-    if (made->thread.get_id() == std::this_thread::get_id()) {
+    if (made->state->on_own_thread()) {
         ::knobly::detail::raise(
             ::knobly::misuse_error("watcher wait() called from inside its own listener would wait for itself"));
     }

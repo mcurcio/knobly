@@ -1,5 +1,7 @@
 //! `knobly::files::file_notices()` on real files (spec 4.4; the cargo feature `watch`): an in-place write, a save by
-//! rename and a new glob match each notify `finished`; a missing directory starts quietly; and a watch over the file
+//! rename and a new glob match each notify `finished`; a new glob match is `changed` first (created, still empty); a
+//! delete and a rename away from a name of interest are only `changed` (the middle of a save, never its end); a
+//! missing directory starts quietly; and a watch over the file
 //! source with these notices and a clock it never reaches hands over a save. Each test waits for the notice itself.
 #![cfg(feature = "watch")]
 
@@ -81,6 +83,48 @@ fn a_new_file_a_glob_matches_is_finished() {
     ));
     std::fs::write(format!("{dir}parts/new.conf"), "n;\n").unwrap();
     wait_finished(&rx);
+    handle.close();
+}
+
+/// The first notice that comes.
+fn first(rx: &Receiver<NoticeKind>) -> NoticeKind {
+    rx.recv_timeout(DEADLINE).expect("no notice")
+}
+
+#[test]
+fn a_new_file_a_glob_matches_is_changed_when_created() {
+    let dir = temp_dir("glob-created");
+    let main = format!("{dir}main.conf");
+    let (handle, rx) = start(NoticeTargets::new(
+        vec![],
+        vec![WatchedSpec::new("parts/*.conf", main)],
+    ));
+    std::fs::write(format!("{dir}parts/new.conf"), "n;\n").unwrap();
+    assert_eq!(first(&rx), NoticeKind::Changed);
+    wait_finished(&rx);
+    handle.close();
+}
+
+#[test]
+fn a_delete_of_a_file_of_interest_is_only_changed() {
+    let dir = temp_dir("delete");
+    let main = format!("{dir}main.conf");
+    std::fs::write(&main, "x 1;\n").unwrap();
+    let (handle, rx) = start(NoticeTargets::new(vec![main.clone()], vec![]));
+    std::fs::remove_file(&main).unwrap();
+    assert_eq!(first(&rx), NoticeKind::Changed);
+    handle.close();
+}
+
+#[test]
+fn a_rename_away_from_a_name_of_interest_is_only_changed() {
+    let dir = temp_dir("rename-away");
+    let main = format!("{dir}main.conf");
+    std::fs::write(&main, "x 1;\n").unwrap();
+    let (handle, rx) = start(NoticeTargets::new(vec![main.clone()], vec![]));
+    // The first half of a save that moves the old file aside (vim's backup).
+    std::fs::rename(&main, format!("{dir}main.conf~")).unwrap();
+    assert_eq!(first(&rx), NoticeKind::Changed);
     handle.close();
 }
 

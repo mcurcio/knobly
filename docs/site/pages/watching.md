@@ -117,9 +117,9 @@ Each language's `file notices` uses one library:
 | Language | Library | How to get it | Says a write finished? |
 |---|---|---|---|
 | TypeScript | Node's own `fs.watch`, one watcher per directory | built in: `fileNotices()` from `knobly/node` | no: Node cannot tell |
-| Python | [`watchdog`](https://pypi.org/project/watchdog/) 7.1.1 | `pip install 'knobly[watch]'`, then `file_notices()` from `knobly.files`; without the extra, `file_notices()` raises `ImportError` naming it | yes: a file closed after writing, moved, created or deleted |
-| C++ | Linux `inotify` (a system header, no library) | built in: `file_notices()` from `knobly::files`; on other systems it returns notices that never come, and the clock does the work | yes: closed after writing, moved, created or deleted; a plain modify is ignored |
-| Rust | the [`notify`](https://crates.io/crates/notify) crate | the cargo feature `watch`: `knobly::files::file_notices()` | yes: closed after writing, renamed, created or removed |
+| Python | [`watchdog`](https://pypi.org/project/watchdog/) 7.1.1 | `pip install 'knobly[watch]'`, then `file_notices()` from `knobly.files`; without the extra, `file_notices()` raises `ImportError` naming it | yes: a file closed after writing, or moved into a watched name |
+| C++ | Linux `inotify` (a system header, no library) | built in: `file_notices()` from `knobly::files`; on other systems it returns notices that never come, and the clock does the work | yes: closed after writing, or moved into a watched name; a plain modify is ignored |
+| Rust | the [`notify`](https://crates.io/crates/notify) crate | the cargo feature `watch`: `knobly::files::file_notices()` | yes: closed after writing, or renamed into a watched name (on Linux; macOS's notices cannot tell, so there a rename is `changed`) |
 
 The sample watches a file on disk with notices, and saves it from the same program:
 
@@ -159,13 +159,18 @@ notices port: `start(targets, notify)` is called after each load with what it re
 A save is rarely one step: an editor may empty a file and then write it, and a program may write three files one
 after another. A look in the middle sees a state nobody meant. The watch guards against it in two ways:
 
-- A notice that says **a write finished** (`finished`: the file was closed after writing, renamed into place, created
-  or deleted) loads a changed answer at once. So does `check()`.
+- A notice that says **a write finished** (`finished`: the file was closed after writing, or renamed into a watched
+  name) loads a changed answer at once. So does `check()`.
 - Otherwise (the clock, or a notice that only says **something changed**, `changed`), the watch loads only when two
-  looks in a row agree: it sees the change, waits for the next reason to look, and loads if nothing moved since.
+  looks in a row agree: it sees the change, waits for the next reason to look, and loads if nothing moved since. A
+  file created, deleted or renamed away is only `changed`: an editor that moves the old file aside and then writes a
+  new one would otherwise be caught with the file missing.
 
-So a save caught half done is handed over only if its writer pauses longer than `checkSeconds` in the middle of it,
-and then the next event, once the save ends, holds the whole file. A program that writes its config should still
+On the clock alone, a save caught half done is handed over only if its writer pauses longer than `checkSeconds` in
+the middle of it, and then the next event, once the save ends, holds the whole file. With notices the guard is
+weaker: two `changed` notices can bring two looks that agree within moments, and a `finished` notice for any one
+file loads them all, so a save that writes several files can show its first file before the rest (the next event
+brings them). A program that writes its config should still
 write each file to a temporary file and rename it into place (knobly's own file writer does): a rename is one step
 for every reader.
 

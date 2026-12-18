@@ -844,8 +844,11 @@ to lean on existing language bindings and libraries"; then "A": the notices are 
   (the directory a spec or a path names, for the file names it would match), and MAY watch more: a notice for a file
   of no interest costs one look.
 - `notify (kind)` takes a `notice kind`: `finished` when the platform says a write finished (a file closed after
-  writing, renamed into place, created or deleted), so the watch loads a changed answer at once; `changed` when
-  something changed and its writer may still be writing, so the watch waits for two looks to agree (6.11). The
+  writing, or renamed into a watched name), so the watch loads a changed answer at once; `changed` when something
+  changed and its writer may still be writing, so the watch waits for two looks to agree (6.11). A file created,
+  deleted, or renamed away from a watched name is `changed`: each is the middle of a save as often as its end (a save
+  that moves the old file aside, then writes a new one, deletes or empties it first), so loading at once would hand
+  over the file missing or empty. So is a notice that events were lost (the platform's queue overflowed). The
   owner's question behind the two kinds, 2026-12-18 (Q2): "How do we detect a half-caught save? Is inotify atomic?";
   the approved answer: a notice that says a write finished loads at once, polling waits for two looks in a row to
   agree. `notify` MAY be called from any thread, any number of times, and after its handle is closed, when it does
@@ -861,9 +864,9 @@ to lean on existing language bindings and libraries"; then "A": the notices are 
 | Binding | Library | `finished` | `changed` | Without it |
 |---|---|---|---|---|
 | TypeScript | Node's own `fs.watch` (no new dependency), one watcher per directory | never: `fs.watch` cannot tell a finished write | every notice | a directory that cannot be watched gives no notices |
-| Python | `watchdog`'s `Observer`, the optional extra `knobly[watch]` | closed after writing, moved (its destination), created, deleted | modified | without `watchdog` installed, `file notices ()` raises `ImportError` naming the extra |
-| Rust | the `notify` crate, behind the cargo feature `watch` (a version that builds on the crate's minimum Rust) | `Close(Write)`, `Modify(Name)`, `Create`, `Remove` | any other `Modify` | without the feature, `knobly::files::file_notices` does not exist |
-| C++ | Linux `inotify`, written by hand (a system header, no library): one descriptor per start, a reader thread with `poll ()` and a pipe or `eventfd` to stop it | `IN_CLOSE_WRITE`, `IN_MOVED_TO`, `IN_MOVED_FROM`, `IN_CREATE`, `IN_DELETE` | never (`IN_MODIFY` is ignored) | elsewhere `file_notices ()` returns notices that never fire |
+| Python | `watchdog`'s `Observer`, the optional extra `knobly[watch]` | closed after writing; moved, when its destination is a name of interest | modified, created, deleted; moved away from a name of interest; events lost | without `watchdog` installed, `file notices ()` raises `ImportError` naming the extra |
+| Rust | the `notify` crate, behind the cargo feature `watch` (a version that builds on the crate's minimum Rust) | `Access(Close(Write))`, `Modify(Name(To))`, and the destination of `Modify(Name(Both))` | any other `Modify` (`Name(From)`, the source of `Both`, and `Name(Any)` where the platform cannot tell the direction), `Create`, `Remove`; a rescan (events lost) | without the feature, `knobly::files::file_notices` does not exist |
+| C++ | Linux `inotify`, written by hand (a system header, no library): one descriptor per start, a reader thread with `poll ()` and a pipe or `eventfd` to stop it | `IN_CLOSE_WRITE`, `IN_MOVED_TO` | `IN_CREATE`, `IN_DELETE`, `IN_MOVED_FROM`, `IN_Q_OVERFLOW` (`IN_MODIFY` is not asked for: the close after it says more) | elsewhere `file_notices ()` returns notices that never fire |
 
 ## 5. Extensions
 
@@ -1478,9 +1481,12 @@ look asks about every path, glob and failed read.
 3. When a look's answers differ from the last load's: if that look was asked for by `check ()` or a `finished` notice,
    the watch loads at once. Otherwise (the clock, a `changed` notice, or the look on entering a step) it loads only
    when this look's answers equal the previous look's (two looks in a row agree); else it remembers this look's
-   answers and waits for the next reason to look. A save caught half done (a file emptied before it is written, one
-   of several files written) is so handed over only if its writer pauses longer than `check seconds` mid-save. Prior
-   art: chokidar's `awaitWriteFinish`. A reason that comes while the watch is busy (looking or loading) is kept, the
+   answers and waits for the next reason to look. On the clock alone, a save caught half done (a file emptied before
+   it is written, one of several files written) is so handed over only if its writer pauses longer than `check
+   seconds` mid-save. With notices the guard is weaker, a stated cost: two `changed` notices can bring two looks that
+   agree within moments of each other (a writer that pauses briefly between steps), and a `finished` notice for any
+   watched file loads the whole set at once, so a save that writes several files can be handed over after its first
+   file finishes; the next notice brings the rest, as a later event. Prior art: chokidar's `awaitWriteFinish`. A reason that comes while the watch is busy (looking or loading) is kept, the
    strongest (check or finished) first, for the next wait.
 4. After a load, the watch restarts its notices (4.4) and hands over an event only when the state differs from **the
    last event sent**: `loaded` after `loaded` only when the answers differ (compared exactly, not by version);

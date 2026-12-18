@@ -42,6 +42,7 @@ name = "knobly"
 version = "0.1.0"
 dependencies = [
  "notify",
+ "notify-types",
 ]
 
 [[package]]

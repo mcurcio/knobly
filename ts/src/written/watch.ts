@@ -29,6 +29,9 @@ type Reason = (typeof Reason)[keyof typeof Reason];
 
 const DEFAULT_CHECK_SECONDS = 0.5;
 
+/** The longest delay one timer takes (2^31-1 ms, about 24.8 days); a longer one fires at once, so it is re-armed. */
+const LONGEST_TIMER_MS = 2 ** 31 - 1;
+
 /** The watch's own options, checked when it is made. @throws MisuseError unless check seconds is finite and above 0 */
 export function checkSecondsOf(value: unknown): number {
   if (value === undefined) return DEFAULT_CHECK_SECONDS;
@@ -148,7 +151,14 @@ export class Watch implements api.Watch {
   private async nextReason(): Promise<Reason> {
     if (this.reason === undefined && !this.closed && this.signal?.aborted !== true) {
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, this.checkSeconds * 1000);
+        let remaining = this.checkSeconds * 1000;
+        let timer: ReturnType<typeof setTimeout>;
+        const arm = (): void => {
+          const delay = Math.min(remaining, LONGEST_TIMER_MS);
+          remaining -= delay;
+          timer = setTimeout(remaining > 0 ? arm : resolve, delay);
+        };
+        arm();
         this.wake = () => {
           clearTimeout(timer);
           resolve();
@@ -229,6 +239,8 @@ export class Watcher implements api.Watcher {
         watch.close();
       }
     })();
+    // A rejection only a program that awaits done should see: without this, one nobody awaits is unhandled.
+    this.done.catch(() => undefined);
   }
 
   check(): void {

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -343,7 +344,11 @@ struct graph_core : node {
     /// handed to the load's result.
     std::vector<answer> answers;
     bool loading = false;
-    std::string load_version;  // the public version (spec 6.3): the answers' fingerprint, fixed when the load ends
+    /// The answers its load got, shared with the load's result (a watch's), until the version is first asked for;
+    /// then only the version they give is kept (spec 6.3: hashed on first use, so a plain load hashes nothing).
+    std::shared_ptr<const std::vector<answer>> load_answers;
+    std::once_flag version_once;
+    std::string load_version;
 
     graph_core() = default;
     graph_core(const graph_core&) = delete;

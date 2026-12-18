@@ -8,6 +8,7 @@
 #include <knobly/written.hpp>
 
 #include <knobly/detail/written/answers.hpp>
+#include <knobly/detail/written/core.hpp>
 #include <knobly/detail/written/sha256.hpp>
 
 #include <atomic>
@@ -285,6 +286,21 @@ TEST_CASE("each shared answers case gives its version (failures, sorting, a lone
         }
         CHECK(vw::detail::version_of(answers) == str(*c.find("version")));
     }
+}
+
+TEST_CASE("the version is hashed when first asked for, then only it is kept", "[version]") {
+    auto files = std::make_shared<vl::ordered_map<std::string, std::string>>();
+    files->insert_or_assign("main.conf", "x 1;\n");
+    const vw::processor processor({.source = vl::memory_source(files)});
+    const std::string expected = processor.load("main.conf").version();
+    const vw::document_graph graph = processor.load("main.conf");
+    const vw::detail::graph_core* core = knobly::detail::node_of<vw::detail::graph_core>(graph);
+    CHECK(core->load_answers != nullptr);  // a plain load hashes nothing: the answers wait for the first ask
+    graph.root().replace_with_text(vl::text("x 2;\n"));
+    static_cast<void>(graph.read());
+    CHECK(graph.version() == expected);  // asked first after the edits: still the load's
+    CHECK(core->load_answers == nullptr);
+    CHECK(graph.version() == expected);
 }
 
 TEST_CASE("the version is fixed at load: edits, read and save leave it alone", "[version]") {

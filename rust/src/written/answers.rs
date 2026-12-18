@@ -2,11 +2,15 @@
 //! with what the source answered. They give the graph its `version` (a SHA-256 of their encoding) and a watch its
 //! look: the look asks each question again and compares the answers, so a change shows through any source.
 
+use std::sync::Arc;
+
 use crate::io::{DocumentSource, LoadContext, PortError};
 
 use super::sha256::sha256_hex;
 
-/// One question a load asked its source, and the answer. A failure's message is not kept: it is never compared.
+/// One question a load asked its source, and the answer. A failure's message is not kept: it is never compared. A read's
+/// text is shared with the document made from it (its saved text), so a graph that keeps its answers holds each text
+/// once more only by reference.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Answer {
     /// `resolve (spec, context)`: the paths sorted by code point, or `None` when it failed.
@@ -16,7 +20,10 @@ pub(crate) enum Answer {
         paths: Option<Vec<String>>,
     },
     /// `read (path)`: the text, or `None` when it failed.
-    Read { path: String, text: Option<String> },
+    Read {
+        path: String,
+        text: Option<Arc<str>>,
+    },
 }
 
 impl Answer {
@@ -39,7 +46,7 @@ impl Answer {
     }
 
     /// The answer a read gave: its text, or failed.
-    pub(crate) fn read(path: &str, outcome: &Result<String, PortError>) -> Answer {
+    pub(crate) fn read(path: &str, outcome: &Result<Arc<str>, PortError>) -> Answer {
         Answer::Read {
             path: path.to_string(),
             text: outcome.as_ref().ok().cloned(),
@@ -59,7 +66,9 @@ pub(crate) fn look_again(source: &dyn DocumentSource, answers: &[Answer]) -> Vec
                 parent_path,
                 &source.resolve(spec, &LoadContext::new(parent_path.clone())),
             ),
-            Answer::Read { path, .. } => Answer::read(path, &source.read(path)),
+            Answer::Read { path, .. } => {
+                Answer::read(path, &source.read(path).map(Arc::<str>::from))
+            }
         })
         .collect()
 }
@@ -127,6 +136,8 @@ mod test_json;
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::test_json as json;
     use super::{version_of, Answer};
     use crate::io::PortError;
@@ -160,7 +171,7 @@ mod tests {
                     &if text.is_null() {
                         failed()
                     } else {
-                        Ok(text.as_str().to_string())
+                        Ok(Arc::from(text.as_str()))
                     },
                 )
             }

@@ -80,7 +80,7 @@ class DocumentGraph(api.DocumentGraph):
     _failed: dict[str, Exception]
     _revision: int
     _cache: tuple[int, Binding] | None
-    _answers: tuple[Answer, ...]
+    _answers: tuple[Answer, ...] | None  # None until its load ends
     _fingerprint: str | None
 
     def __init__(
@@ -107,9 +107,9 @@ class DocumentGraph(api.DocumentGraph):
 
     @property
     def version(self) -> str:
-        if self._fingerprint is None:
-            raise RuntimeError("the graph has no version until its load ends")
-        return self._fingerprint
+        from knobly.written import _graph
+
+        return _graph.version(self)
 
     @property
     def diagnostics(self) -> tuple[LocatedDiagnostic, ...]:

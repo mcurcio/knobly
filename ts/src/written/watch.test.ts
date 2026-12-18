@@ -12,7 +12,14 @@ import { include } from "../include.js";
 import type { ChangeNotices, DocumentSource, NoticeKind, NoticeTargets, Notify } from "../index.js";
 import { BadTextError, MisuseError, memorySource, memoryWriter, text } from "../index.js";
 import { NoticeKind as Notice } from "../gen/api/kinds.js";
+import type * as answers from "./answers.js";
 import { readAnswer, resolveAnswer, versionOf, type Answer } from "./answers.js";
+
+// versionOf counted (it still hashes), so a test can see when a graph's version is computed.
+vi.mock("./answers.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof answers>();
+  return { ...actual, versionOf: vi.fn(actual.versionOf) };
+});
 import type { DocumentGraph as GraphClass } from "./graph.js";
 import { type DocumentGraph, type Watch, type WatchEvent, WatchEventKind, knobly } from "./index.js";
 
@@ -72,6 +79,20 @@ describe("graph.version (spec 6.11; conformance/watch/version.json)", () => {
     expect((await processor.load("main.conf")).version).toBe(first.version);
     files["main.conf"] = "x 2;\n";
     expect((await processor.load("main.conf")).version).not.toBe(first.version);
+  });
+
+  it("is computed when first read, once, and a first read after edits, read and save gives the load's", async () => {
+    const files: Record<string, string> = { "main.conf": "x 1;\n" };
+    const expected = (await knobly({ source: memorySource({ ...files }) }).load("main.conf")).version;
+    vi.mocked(versionOf).mockClear();
+    const graph = await knobly({ source: memorySource(files) }).load("main.conf");
+    expect(versionOf).not.toHaveBeenCalled(); // a plain load hashes nothing
+    graph.root.replaceWithText(text("x 2;\n"));
+    await graph.read();
+    await graph.save(memoryWriter(files));
+    expect(graph.version).toBe(expected);
+    expect(graph.version).toBe(expected);
+    expect(versionOf).toHaveBeenCalledTimes(1);
   });
 
   it("is fixed at load: edits, read and save leave it alone", async () => {
@@ -390,6 +411,19 @@ describe("when the watch loads (spec 6.11)", () => {
     expect(loaded((await step.step).value as WatchEvent).root.text).toBe("x 2;\n");
   });
 
+  it("a check seconds longer than a timer can wait (2^31-1 ms) still waits that long, and check () ends the wait", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const files = { "main.conf": "x 1;\n" };
+    const { watch, events } = watchOf(files, { checkSeconds: 1e7 }); // 10^10 ms: Node's own timer would fire at once
+    await next(events);
+    files["main.conf"] = "x 2;\n";
+    const step = pending(events);
+    await vi.advanceTimersByTimeAsync(2 ** 31); // one timer's longest wait and more: re-armed, not yet due
+    expect(step.settled()).toBe(false);
+    watch.check();
+    expect(loaded((await step.step).value as WatchEvent).root.text).toBe("x 2;\n");
+  });
+
   it("reads nothing until the first event is asked for", async () => {
     const source = new GatedSource(memorySource({ "main.conf": "x 1;\n" }));
     const { events } = watchOf({}, { source });
@@ -521,6 +555,19 @@ describe("the watch's own errors and overrides (spec 6.11)", () => {
     expect(() => processor.watch(1 as unknown as string)).toThrow(TypeError);
   });
 
+  it("keeps its own copy of the overrides: a later change to the program's object is not carried", async () => {
+    const files = { "main.conf": "x $p;\n" };
+    const overrides: Record<string, ReturnType<typeof text>> = { p: text("1") };
+    const watch = knobly({ source: memorySource(files) }).watch("main.conf", { overrides, checkSeconds: 3600 });
+    watches.push(watch);
+    const events = watch[Symbol.asyncIterator]();
+    expect(loaded(await next(events)).overrides.get("p")).toBe("1");
+    overrides.p = text("2");
+    files["main.conf"] = "x $p;\ny;\n";
+    watch.check();
+    expect(loaded(await next(events)).overrides.get("p")).toBe("1");
+  });
+
   it("loads with its own overrides every time; a set override on a handed graph is not carried", async () => {
     const files = { "main.conf": "x $p;\n" };
     const watch = knobly({ source: memorySource(files) }).watch("main.conf", { overrides: { p: text("1") }, checkSeconds: 3600 });
@@ -576,6 +623,30 @@ describe("watch each: the callback form (spec 6.11)", () => {
     );
     await expect(watcher.done).rejects.toBe(boom);
     expect(notices.starts[0]?.closed).toBe(true);
+  });
+
+  it("a listener's error that nobody awaits is no unhandled rejection; an awaiting program still sees it", async () => {
+    const boom = new Error("unawaited");
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", record);
+    try {
+      const watcher = knobly({ source: memorySource({ "main.conf": "x;\n" }) }).watchEach(
+        "main.conf",
+        () => {
+          throw boom;
+        },
+        { checkSeconds: 3600 },
+      );
+      await settle();
+      await new Promise((resolve) => setTimeout(resolve, 0)); // past Node's unhandled-rejection check
+      expect(unhandled).not.toContain(boom);
+      await expect(watcher.done).rejects.toBe(boom);
+    } finally {
+      process.off("unhandledRejection", record);
+    }
   });
 
   it("close from inside the listener ends the watcher after the listener returns", async () => {
