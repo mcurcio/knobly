@@ -237,7 +237,7 @@ import paths):
 | `memory writer` | document writer | `memoryWriter(files)` from `knobly` | `memory_writer(files)` from `knobly` | `memory_writer(files)` from `knobly` |
 | `file source` | document source | `fileSource()` from `knobly/node` | `file_source()` from `knobly.files` | `file_source()` from `knobly::files` |
 | `file writer` | document writer | `fileWriter()` from `knobly/node` | `file_writer()` from `knobly.files` | `file_writer()` from `knobly::files` |
-| `file notices` | change notices | `fileNotices()` from `knobly/node` | not yet built | not yet built |
+| `file notices` | change notices | `fileNotices()` from `knobly/node` | not yet built | `file_notices()` from `knobly::files` |
 | `fetch source` | document source | `fetchSource(fetch)` from `knobly/browser` | none | none |
 | `fetch writer` | document writer | `fetchWriter(fetch, options)` from `knobly/browser` | none | none |
 <!-- end generated -->

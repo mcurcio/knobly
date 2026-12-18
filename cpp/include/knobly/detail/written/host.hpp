@@ -193,6 +193,13 @@ inline document_node* record_read(graph_core* graph, const std::string& path, st
     return doc;
 }
 
+/// During a load, keeps one question it asked and the answer (spec 6.11); a later read() records none.
+inline void record_answer(graph_core* graph, answer asked) {
+    if (graph->loading) {
+        graph->answers.push_back(std::move(asked));
+    }
+}
+
 /// Resolves and reads what the binding names as unread, until nothing new is named: the first unread edge in walk
 /// order each time, so files are read depth first, each path once, and a failure is kept, never retried. Returns the
 /// paths read, in read order.
@@ -210,14 +217,14 @@ inline std::vector<std::string> read_unread(graph_core* graph) {
                     continue;
                 }
                 ledger_entry entry;
-                ::knobly::sequence<std::string> paths;
-                const std::exception_ptr error = ::knobly::detail::catch_exception(
-                    [&] { paths = graph->source->resolve(spec, ::knobly::load_context(need.parent_path)); });
+                std::exception_ptr error;
+                resolve_answer answer = resolve_through(*graph->source, spec, need.parent_path, &error);
                 if (error) {
                     entry.failure = ::knobly::detail::message_of(error);
                 } else {
-                    entry.paths.assign(paths.begin(), paths.end());
+                    entry.paths = *answer.paths;
                 }
+                record_answer(graph, std::move(answer));
                 const bool stop = entry.failure.has_value() || entry.paths.empty();
                 graph->resolved[{need.parent_path, spec}] = std::move(entry);
                 ++graph->version;
@@ -232,9 +239,10 @@ inline std::vector<std::string> read_unread(graph_core* graph) {
             if (graph->document(path) != nullptr || graph->failed_reads.count(path) != 0) {
                 continue;
             }
-            std::string text;
-            const std::exception_ptr error =
-                ::knobly::detail::catch_exception([&] { text = graph->source->read(path); });
+            std::exception_ptr error;
+            read_answer answer = read_through(*graph->source, path, &error);
+            std::optional<std::string> text = answer.text;
+            record_answer(graph, std::move(answer));
             if (error) {
                 record_read(graph, path, std::nullopt, ::knobly::detail::message_of(error));
                 break;
@@ -246,17 +254,19 @@ inline std::vector<std::string> read_unread(graph_core* graph) {
 }
 
 /// Reads the root file at `path` (resolved through the source, as an included file's spec is) into an empty graph,
-/// then every file its extension lines name. @throws read_error, paths [path], when the source cannot resolve it to
-/// exactly one file, or fails resolving or reading it (that failure nested)
+/// then every file its extension lines name. While graph->loading, each question asked and its answer go into
+/// graph->answers, in order, the failed ones too, also when it raises. @throws read_error, paths [path], when the
+/// source cannot resolve it to exactly one file, or fails resolving or reading it (that failure nested)
 inline void read_root(graph_core* graph, std::string_view path) {
     const std::string root(path);
     const auto fail = [&](const std::string& reason) {
         return ::knobly::read_error("cannot read the root file " + root + ": " + reason,
                                     ::knobly::sequence<std::string>{root});
     };
-    ::knobly::sequence<std::string> paths;
-    std::exception_ptr error = ::knobly::detail::catch_exception(
-        [&] { paths = graph->source->resolve(root, ::knobly::load_context(std::string())); });
+    std::exception_ptr error;
+    resolve_answer resolved_root = resolve_through(*graph->source, root, std::string(), &error);
+    const std::vector<std::string> paths = resolved_root.paths.value_or(std::vector<std::string>());
+    record_answer(graph, std::move(resolved_root));
     if (error) {
         ::knobly::detail::raise_nested(fail(::knobly::detail::message_of(error)), error);
     }
@@ -265,12 +275,13 @@ inline void read_root(graph_core* graph, std::string_view path) {
                                                    : "the source resolved " + std::to_string(paths.size()) + " files"));
     }
     const std::string resolved = paths.front();
-    std::string text;
-    error = ::knobly::detail::catch_exception([&] { text = graph->source->read(resolved); });
+    read_answer text = read_through(*graph->source, resolved, &error);
+    std::optional<std::string> got = text.text;
+    record_answer(graph, std::move(text));
     if (error) {
         ::knobly::detail::raise_nested(fail(::knobly::detail::message_of(error)), error);
     }
-    record_read(graph, resolved, std::move(text), {});
+    record_read(graph, resolved, std::move(got), {});
     read_unread(graph);
 }
 

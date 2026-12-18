@@ -1110,3 +1110,34 @@ Readings of the build spec (knobly-watch build-spec.md), each chosen as the clos
   (spec 9).
 - **E6, wording.** The processor's schema doc no longer says `load` is its only operation (it has `watch` and
   `watch each`); the change shows in every binding's generated doc comment.
+
+## 2026-12-18, the watch's C++ slice (kno-tug.3)
+
+### C++ slice
+
+Readings and findings of the C++ binding of the watch; each revisable, none the owner's.
+
+- **C1, placed.** The brief said to remove C++ from the `unbuilt` list "in spec/schema/api.json"; the list is the
+  emitter's (`WATCH_UNBUILT` in tools/api/emit_cpp.py, as spec/codegen.md 10 says), and was removed there.
+- **C2, emitter.** contract 6 and the C++ `trait_forms` promised `std::optional<watch_event> next()`, `wait()` and a
+  `std::chrono` check seconds, but the emitter (written while C++ had not built the watch) still rendered an `io`
+  iterate as `begin()`/`end()`, `join` as `join()`, and check seconds as `std::optional<double>`. It now renders them
+  as promised. The duration rule is keyed on the name: an options field whose spec name ends in "seconds" and whose
+  type is `number` is `std::chrono::duration<double>` (a stated cost: a name rule; a schema type for a duration would
+  be the stronger home, if a second binding wants one).
+- **C3, lone surrogate.** C++ text is bytes, and a lone surrogate is its WTF-8 form (spec 2.1). The version's
+  encoding writes each such three-byte form (ED A0 80 to ED BF BF) as U+FFFD, so the shared case `lone-surrogate`
+  gives the same hex. Any other ill-formed byte is hashed as it is: no other binding can hold one.
+- **C4, cost.** `unreadable_event::error()` returns the `read_error` by value, so the source's failure nested in the
+  raised one (`std::rethrow_if_nested`) is not on the event. `load` still raises the original, cause and all.
+- **C5, added.** `watcher::wait()` called from inside its own listener would wait for itself: it raises
+  `misuse_error`. The spec is silent; close and the destructor from there only ask, as 6.11 says.
+- **C6, reading.** A load that fails with anything but a `read_error` (a `std::bad_alloc`, a source throwing a
+  non-`std::exception`) is not an event: `next()` raises it, and `watch_each`'s `wait()` rethrows it. 6.11 says a
+  running watch never fails; this is the case it does not cover, as the TypeScript iteration rejects.
+- **C7, choices.** Two threads in `next()` of one watch take turns (one lock); a `check seconds` above 10^6 s is
+  waited in 10^6 s pieces (a longer wait would overflow `steady_clock`), which only adds a look. The inotify reader
+  sends nothing for `IN_Q_OVERFLOW` or for a watched directory that is removed: the clock covers both. The CMake
+  target now links `Threads::Threads`.
+- **C8, not built here.** The guide page "Watching files" and its samples (build spec, Docs) exist in no binding
+  yet; a C++ sample waits for that page.

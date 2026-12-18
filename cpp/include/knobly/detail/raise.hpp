@@ -52,6 +52,22 @@ std::exception_ptr catch_exception(F&& f) {
     return nullptr;
 }
 
+/// Calls f(); anything it throws, std::exception or not, is caught and returned instead (null when f returned). For a
+/// program's own callback run on a thread of knobly's (a watcher's listener), where nothing may escape the thread.
+template <class F>
+std::exception_ptr catch_anything(F&& f) {
+#if KNOBLY_EXCEPTIONS
+    try {
+        std::forward<F>(f)();
+    } catch (...) {
+        return std::current_exception();
+    }
+#else
+    std::forward<F>(f)();
+#endif
+    return nullptr;
+}
+
 /// The what() of an exception catch_exception caught.
 inline std::string message_of(const std::exception_ptr& error) {
 #if KNOBLY_EXCEPTIONS
