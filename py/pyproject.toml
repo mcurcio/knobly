@@ -9,6 +9,11 @@ license = "MIT"
 requires-python = ">=3.11"
 dependencies = ["antlr4-python3-runtime==4.13.2"]
 
+[project.optional-dependencies]
+# knobly.files.file_notices(): the filesystem's own change notices for a watch (spec 4.4; owner, 2026-12-18, Q1 "A":
+# optional, one library per language).
+watch = ["watchdog==7.1.1"]
+
 [project.urls]
 Documentation = "https://mcurcio.github.io/knobly/"
 Repository = "https://github.com/mcurcio/knobly"
@@ -16,7 +21,7 @@ Repository = "https://github.com/mcurcio/knobly"
 [dependency-groups]
 # ruff is pinned exactly: the generator (tools/gen-api.py) runs this ruff on the generated code (its import sorting, then
 # ruff format), so a ruff upgrade is a generator change (spec/codegen.md section 4).
-dev = ["pytest", "ruff==0.17.2", "mypy"]
+dev = ["pytest", "ruff==0.17.2", "mypy", "knobly[watch]"]  # the extra, so the tests run file_notices on real files
 
 [build-system]
 requires = ["hatchling==1.33.0"]  # pinned: the release build runs next to a write token, and reproducible assets need one backend (kno-h61)

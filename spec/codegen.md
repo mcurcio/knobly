@@ -117,8 +117,9 @@ base, an unknown trait, a spelling collision, an unknown found-by, a bad protoco
 counts, a grammar word in a name, a member spelling collision, a member listed twice, a kind value collision, two
 patterns outside the subset, a template on a non-list, a bead id, a milestone and a language's name in a doc, a
 milestone in a protocol doc, a bead id in a parameter doc, a union after a function's result, a generic in an
-argument list) and a copy of an emitter's `Language` 4 ways (a root error group without a class, a left-out
-concept still in use, an unknown module, a kept native type without a platform type), and fails unless each is
+argument list) and a copy of an emitter's `Language` 7 ways (a root error group without a class, a left-out
+concept still in use, an unbuilt name the schema lacks, an unknown module, a member spelled as its class, a trait
+without a documentation form, a kept native type without a platform type), and fails unless each is
 refused, the newer ones for their own reason. `tools/api/validate.py` does the same for the JSON Schema (a
 per-language spelling, a per-language error base, a language list, a `note` in place of `doc` in `api.json` and
 in `protocol.json`, a free-text type, an unknown trait, a `spell` note, an unknown found-by).
@@ -139,26 +140,35 @@ emitter's `trait_forms` and its other `Language` facts (a members table, section
 | Trait or field | TypeScript | Python | C++ | Means |
 |---|---|---|---|---|
 | `trait: people form` | `toString()` | `__str__` | `to_string(x)`, a free function (`<knobly/format.hpp>` adds `std::format` and `<<`) | the text a person reads (contract 2) |
-| `trait: iterate` | `[Symbol.iterator]()` | `__iter__` | `begin()` and `end()`: a range | the items in order |
+| `trait: iterate` | `[Symbol.iterator]()`; with `io`, `[Symbol.asyncIterator]()` | `__iter__` | `begin()` and `end()`: a range; with `io`, `next()`, an empty `std::optional` once it has ended | the items in order |
 | `trait: count` | `length` | `__len__` | `size()` | how many |
 | `trait: index` | `at(i)`, absent out of range | `__getitem__`, `IndexError` out of range | `at(i)`, `index_out_of_range` out of range | the item at an index |
 | `trait: walk` | `walk(visit)`, callback returns `WalkControl` | `walk(*, descend=None)`, a generator | `walk(descend)`, a `walk_view` range; `descend(item)` says whether to enter its block | depth-first visit (spec 7.5) |
 | `trait: collect` | `collect(read)` | `collecting()`, a context manager | `collect(read)`, returning `std::optional` | run reads, record a diagnostic error |
+| `trait: join` | `done`, a `Promise` that rejects with the listener's error | `join(timeout=None)`, re-raising the listener's exception | `wait()`, rethrowing the listener's exception | wait until it has ended, and learn how: the listener's failure is raised |
 | `io: true` | returns a `Promise` | a plain call | a plain call | goes through a port |
 | `passed: keyword` | positional | keyword-only | positional | an argument named at the call |
 | `passed: option` (with the member's `options` record) | one options object (`load(path, { overrides })`) | keyword-only (`load(path, *, overrides=None)`) | an options aggregate (`load(path, {.overrides = ...})`) | an optional setting |
 | `factory` (`{"of": concept}`; the form is the emitter's `factory_forms`, default `constructor`) | `knobly(...)`, `new Diagnostics(...)` | `Processor(...)`, `Diagnostics(...)` | `processor(...)`, `diagnostics(...)` | how a concept is made |
 | `nature: named type`, `brand` | a branded string | a `NewType` of `str` | a class of its own holding the text (`config_text`) | a string with its own type (spec 6.9) |
 | `nature: named type`, `template` | a template literal type (`${string}/${string}`) | `str` | a class checked when made (a `program_code` literal is checked at compile time) | text of a stated form (`{text}/{text}`; the `pattern` checks it at run time) |
-| `nature: named type`, `is: native` | `platform fetch`: `typeof globalThis.fetch` | none | none | the platform's own type: the emitter's `LANGUAGE.native`; the loader refuses a kept native type without one, and a binding that keeps no native type leaves out the module that holds them |
+| `nature: named type`, `is: native` | `platform fetch`: `typeof globalThis.fetch`; `abort signal`: `AbortSignal` | none | none | the platform's own type: the emitter's `LANGUAGE.native`; the loader refuses a kept native type without one, and a binding that keeps no native type leaves out the module that holds them |
 | list `[]` | `readonly T[]` | `tuple[T, ...]` as a result, `Sequence[T]` as a parameter | `knobly::sequence<T>`, an immutable shared list | in order |
 | `map` | `ReadonlyMap` as a result, `Readonly<Record>` as a parameter or an options record's property (`writable`: `Record`) | `Mapping` (`writable`: `MutableMapping`) | `knobly::ordered_map<K, V>` (`writable`: held by `std::shared_ptr`, shared with the caller) | keyed, ordered |
 | `module` (`files`, `fetch`, `include`, `highlight`; the path is the emitter's `modules`) | `files`: `knobly/node`, `fetch`: `knobly/browser`, `include`: `knobly/include`, `highlight`: `knobly/highlight` | `files`: `knobly.files`, `fetch`: none, `include`: `knobly.include`, `highlight`: none | `files`: `knobly::files`, `fetch`: none, `include`: `knobly::extensions`, `highlight`: none | a module a binding may leave out (an adapter, or a MAY capability such as `highlight`), named for what it holds; all of one module is in one layer; a module the emitter leaves out does not exist there, nor its functions, concepts and kind lists |
-| what a binding leaves out (the emitter's `omit`, and any module it does not map) | nothing | `load options`, `processor options`, `key options`, `walk control`, the `fetch` module, the `highlight` module | `walk control`, the `fetch` module, the `highlight` module | exists in some bindings only (a left-out module takes its functions, concepts and kind lists with it) |
+| what a binding leaves out (the emitter's `omit`, and any module it does not map) | nothing | `load options`, `processor options`, `abort signal`, `watch options`, `key options`, `walk control`, the `fetch` module, the `highlight` module | `abort signal`, `walk control`, the `fetch` module, the `highlight` module | exists in some bindings only (a left-out module takes its functions, concepts and kind lists with it) |
+| what a binding has not built yet (the emitter's `unbuilt`) | nothing | nothing | nothing | specified, and left out of that binding as an omitted name is until its work lands; the generated tables write "not yet built" in its cells |
 | a trait's own public names (the emitter's `trait_names`) | none | `Collecting` | `sequence`, `ordered_map`, `walk_view` | a class or type a trait's idiom adds, public beside the concept with the trait |
 | a root error group's class (the emitter's `error_roots`) | `knobly error`: `Error`, `detached error`: `ReferenceError`, `argument type error`: `TypeError`, `misuse error`: `Error`, `index out of range`: `RangeError` | `knobly error`: `Exception`, `detached error`: `ReferenceError`, `argument type error`: `TypeError`, `misuse error`: `ValueError`, `index out of range`: `IndexError` | `knobly error`: `std::runtime_error`, `detached error`: `std::logic_error`, `argument type error`: `std::logic_error`, `misuse error`: `std::invalid_argument`, `index out of range`: `std::out_of_range` | the root's base, or the language's own class (spec 2.8's and contract 4.2's generated tables) |
 | the argument type error's message (the emitter's `argument_type_message`; the schema keeps its rule and placeholders) | `{member}(): argument "{parameter}" must be a string, not {got}; knobly edits take config text: quote() a program string, text() one already written as knobly text, String() a number first` | `{member}() argument '{parameter}' must be str, not {got}; knobly edits take config text: quote() a program string, text() one already written as knobly text, str() a number first` | `{member}(): argument '{parameter}' must be a live object, not {got}` | a whole sentence, because it names the language's own conversion and type words (spec 6.9's generated table) |
 <!-- end generated -->
+
+A **callback** concept may be marked **`io`**: the program's function may do input or output, so a binding whose I/O
+is asynchronous lets it return a promise of its result, which the caller awaits (TypeScript: `(event: WatchEvent) =>
+void | Promise<void>`); elsewhere it is a plain function. An **`iterate`** member marked `io` is an iteration whose
+each step goes through a port: TypeScript's `[Symbol.asyncIterator]()`, a blocking `__iter__` in Python, `next()`
+returning an empty `std::optional` once it has ended in C++. The **`join`** trait is how a program waits for a
+running thing (a watcher, spec 6.11) to end and learns how it ended, in each language's idiom (the table above).
 
 A record's property may be **`derived`**: the binding works it out from the record's other properties, so no
 constructor takes it and no record stores it, and no record the binding builds can disagree with them (a
@@ -467,7 +477,14 @@ A new binding is **one emitter, one adapter and one name test** (binding guide s
     function`);
   - `native`: the platform's own type for each native named type it keeps;
   - `omit` and `omitted_as`: a concept or kind list its idiom has no use for (Python leaves out the options records
-    and `walk control`), and what the glossary says stands in for it;
+    and `walk control`), and what the glossary says stands in for it. A native named type it leaves out (`abort
+    signal`, which only TypeScript's platform has) takes with it every member and parameter typed by it;
+  - `unbuilt`: what the spec specifies and the binding has not built yet, by schema name (a concept, kind list or
+    free function) or as `concept.member`. Each is left out of the binding as an omitted name is (a member from its
+    concept, so the generated declarations name nothing the hand code lacks and the binding's build and tests stay
+    green), and the generated tables write "not yet built" in its cells. A feature that lands one binding at a time
+    (the watch, spec 6.11) lists its names in each binding still to build it, and that binding's work removes them;
+    the loader refuses a name the schema does not define;
   - how the docs tables spell it: `enum_form`, `generic`, `construct`, `extends_word`, `cause_field`, and for the
     members tables (section 6) `trait_forms` (the documentation text of every trait the schema uses and of each
     typed field section 3's table lists; the loader refuses a language missing one), `property_form` (a property

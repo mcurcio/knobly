@@ -478,7 +478,7 @@ def _splice(
     reconcile = _Reconcile(_entries(doc), (start, end, len(spliced.text)), keep)
     _install(doc, text, syntax, reconcile)
     _detach(reconcile.leftovers())
-    doc._graph._version += 1
+    doc._graph._revision += 1
     return reconcile.created
 
 
@@ -486,7 +486,7 @@ def replace_document(doc: Document, text: str) -> None:
     reconcile = _Reconcile(_entries(doc), None)
     _install(doc, text, parse(text), reconcile)
     _detach(reconcile.leftovers())
-    doc._graph._version += 1
+    doc._graph._revision += 1
 
 
 def line_break(doc: Document) -> str:

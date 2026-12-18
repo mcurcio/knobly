@@ -11,12 +11,26 @@ import { type OverrideValues, readOverride } from "./bind.js";
 import { checkVariableName } from "./names.js";
 import { DiagnosticCode, describe } from "../gen/api/codes.js";
 import { BadTextError } from "../gen/api/errors.js";
+import type { ConfigText } from "../gen/api/shared.js";
 import { TokenKind } from "../gen/api/kinds.js";
 
 /** How the caller named what it was given, for the argument type error: `setOverride` / `text`, `load` / `overrides["port"]`. */
 export interface OverrideCaller {
   readonly member: string;
   readonly textParameter: string;
+}
+
+/**
+ * Check every override a load or a watch takes, in the order given (spec 6.2): the first refusal throws. Returns each
+ * name with its text and values, in order.
+ * @throws MisuseError for a bad name; TypeError for a text that is not a string; BadTextError for text the check refuses
+ */
+export function checkOverrides(overrides: Readonly<Record<string, unknown>>, member: string): [string, ConfigText, OverrideValues][] {
+  return Object.entries(overrides).map(([name, text]) => [
+    name,
+    text as ConfigText,
+    checkOverride(name, text, { member, textParameter: `overrides[${JSON.stringify(name)}]` }),
+  ]);
 }
 
 /** The check of an override's name alone (`setOverride(name, undefined)`). @throws MisuseError for a bad name */

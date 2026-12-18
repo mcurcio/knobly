@@ -1,5 +1,6 @@
 # The conformance adapter is its own workspace (conformance/Cargo.toml): its JSON dependency needs a newer Rust than
-# this crate's rust-version, and this crate has no dependencies.
+# this crate's rust-version. The crate has no dependencies by default; the optional feature `watch` adds notify (and
+# pins its types crate, notify-types).
 [workspace]
 exclude = ["conformance"]
 
@@ -18,5 +19,17 @@ build = "build.rs"
 publish = false
 
 [dependencies]
+# knobly::files::file_notices (spec 4.4): the platform's file notices (inotify, FSEvents, ReadDirectoryChangesW).
+# 8.2.0 is the newest notify whose rust-version (1.77) is at or below this crate's (8.2.1 needs 1.85, 8.2.2 1.88,
+# 9 1.91), and notify-types 2.0.0 the newest of its types crate (2.3.1 needs 1.91). Both are pinned exactly, so a
+# program that takes this crate from git (whose own resolution ignores this Cargo.lock) still builds on the minimum
+# Rust; notify-types is named only for its pin. A stated cost: a program cannot take a newer notify beside it.
+notify = { version = "=8.2.0", optional = true }
+notify-types = { version = "=2.0.0", optional = true }
+
+[features]
+# The local filesystem's change notices for a watch, through the notify crate (owner, 2026-12-18, Q1 "A": optional,
+# one library per language).
+watch = ["dep:notify", "dep:notify-types"]
 
 [dev-dependencies]

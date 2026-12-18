@@ -473,7 +473,8 @@ pub(crate) struct VarNode {
 pub(crate) struct DocNode {
     pub path: String,
     pub parsed: Parsed,
-    pub saved: String,
+    /// Its text when read: the one its load's answer holds too.
+    pub saved: Arc<str>,
     pub block: BlockId,
     pub statements_by_token: HashMap<usize, StmtId>,
     pub values_by_token: HashMap<usize, ValId>,
@@ -554,9 +555,9 @@ impl Core {
     }
 
     /// A new document over its text, its handles built.
-    pub fn make_document(&mut self, path: String, text: String) -> DocId {
-        let parsed = parse_document(text);
-        let saved = parsed.text.clone();
+    pub fn make_document(&mut self, path: String, text: Arc<str>) -> DocId {
+        let parsed = parse_document(text.to_string());
+        let saved = text;
         let block = self.blocks.len();
         self.blocks.push(BlockNode {
             owner: None,

@@ -73,8 +73,9 @@ def _trait_names(model: Model) -> List[Tuple[str, str, str]]:
 
 
 def _omit(name: str, nature: str) -> bool:
-    """Python passes options as keyword arguments (no options records) and walks with a generator (no walk control)."""
-    return nature == "options" or name == "walk control"
+    """Python passes options as keyword arguments (no options records), walks with a generator (no walk control), and
+    ends a watch with close from another thread (no abort signal)."""
+    return nature == "options" or name in ("walk control", "abort signal")
 
 
 def _omitted_as(name: str, nature: str) -> str:
@@ -125,6 +126,7 @@ LANGUAGE = Language(
         "index": "`__getitem__`, `IndexError` out of range",
         "walk": "`walk(*, descend=None)`, a generator",
         "collect": "`collecting()`, a context manager",
+        "join": "`join(timeout=None)`, re-raising the listener's exception",
         "io": "a plain call",
         "passed: keyword": "keyword-only",
         "passed: option": "keyword-only (`load(path, *, overrides=None)`)",

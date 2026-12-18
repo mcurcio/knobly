@@ -4,7 +4,7 @@
  * types are generated (gen/api/written.ts).
  */
 
-export { StatementKind, UnreadableReason, ValueKind, VariableKind } from "../gen/api/kinds.js";
+export { StatementKind, UnreadableReason, ValueKind, VariableKind, WatchEventKind } from "../gen/api/kinds.js";
 export { MAX_DEPTH, MAX_DIRECTIVES, MAX_EXPANDED_NESTING, MAX_SAFE_INTEGER, RESERVED, VARIABLE_NAME } from "../gen/api/limits.js";
 export type {
   Copy,
@@ -26,6 +26,7 @@ export type {
   Index,
   IndexValue,
   List,
+  LoadedEvent,
   LoadOptions,
   OverrideVariable,
   Parameter,
@@ -41,10 +42,16 @@ export type {
   SnippetLine,
   Statement,
   String,
+  UnreadableEvent,
   UnreadableExpansion,
   UnreadableLine,
   UseLine,
   Variable,
+  Watch,
+  Watcher,
+  WatchEvent,
+  WatchListener,
+  WatchOptions,
   Word,
   WrittenBlock,
   WrittenDirective,

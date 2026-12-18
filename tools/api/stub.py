@@ -40,7 +40,8 @@ LANGUAGE = Language(
         "index out of range": {"builtin": "RangeFailure"},
     },
     argument_type_message="{member}: {parameter} wants text, got {got}",
-    modules={"files": "disk"},  # no fetch or include adapter: their functions and concepts are left out
+    modules={"files": "disk"},
+    native={"abort signal": "ToySignal"},  # no fetch or include adapter: their functions and concepts are left out
     trait_forms={t: f"toy {t}" for t in (*TRAITS, *IDIOM_FIELDS)},
 )
 

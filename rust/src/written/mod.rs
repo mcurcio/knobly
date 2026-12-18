@@ -3,11 +3,15 @@
 //! diagnostics, and its expansion ([`DocumentGraph::expand`]), which the rendered layer builds on.
 //!
 //! This binding's low level reads: a graph is immutable once loaded. The edits, overrides changed after load,
-//! `read` after an edit, and `save` of the other bindings are not built yet.
+//! `read` after an edit, and `save` of the other bindings are not built yet. A [`Watch`] loads again each time the
+//! files change (spec 6.11).
 
+mod answers;
 pub(crate) mod bind;
 pub(crate) mod core;
 mod handles;
+mod sha256;
+mod watch;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -25,6 +29,9 @@ use core::{parse_entry, Core, DocId, StmtId};
 
 pub(crate) use handles::locate as handles_locate;
 pub use handles::*;
+pub use watch::*;
+
+use answers::Answer;
 
 /// An extension (spec 5): it owns the `@<directive>` lines and says which files each one splices in.
 pub trait Extension: Send + Sync {
@@ -160,6 +167,30 @@ impl Processor {
         path: &str,
         overrides: &[(String, ConfigText)],
     ) -> Result<DocumentGraph, Error> {
+        match self.load_recorded(path, overrides)? {
+            Recorded::Loaded(graph) => Ok(graph),
+            Recorded::Unreadable(error, _) => Err(error.into()),
+        }
+    }
+
+    /// One load, recording every question it asks the source and the answer, in order (spec 6.2, 6.11): the graph,
+    /// its version fixed from them; or the read error that ended it, with the answers it got so far. `Err` only for
+    /// an override's text.
+    pub(crate) fn load_recorded(
+        &self,
+        path: &str,
+        overrides: &[(String, ConfigText)],
+    ) -> Result<Recorded, Error> {
+        let mut core = self.core_with(overrides)?;
+        let mut answers = Vec::new();
+        Ok(match read_root(&mut core, path, &mut answers) {
+            Ok(()) => Recorded::Loaded(DocumentGraph(Arc::new(GraphData::finish(core, answers)))),
+            Err(error) => Recorded::Unreadable(error, answers),
+        })
+    }
+
+    /// An empty core with the overrides checked and kept, in order (the check of an override, spec 6.3).
+    fn core_with(&self, overrides: &[(String, ConfigText)]) -> Result<Core, Error> {
         let mut core = Core {
             source: self.source.clone(),
             extensions: self.extensions.clone(),
@@ -183,8 +214,24 @@ impl Processor {
         for (name, text) in overrides {
             check_override(&mut core, name, text.as_str())?;
         }
-        read_root(&mut core, path)?;
-        Ok(DocumentGraph(Arc::new(GraphData::finish(core))))
+        Ok(core)
+    }
+}
+
+/// What one recorded load gave: the graph (its answers inside it), or the read error that ended it with the answers
+/// it got (so a watch's look sees the root come back).
+pub(crate) enum Recorded {
+    Loaded(DocumentGraph),
+    Unreadable(ReadError, Vec<Answer>),
+}
+
+impl Recorded {
+    /// The questions the load asked and their answers, in order.
+    pub(crate) fn answers(&self) -> &[Answer] {
+        match self {
+            Recorded::Loaded(graph) => &graph.0.answers,
+            Recorded::Unreadable(_, answers) => answers,
+        }
     }
 }
 
@@ -298,8 +345,9 @@ fn derive(core: &Core) -> Binding {
     binding
 }
 
-/// Resolves and reads what the binding names as unread, until nothing new is named.
-fn read_unread(core: &mut Core) -> Vec<String> {
+/// Resolves and reads what the binding names as unread, until nothing new is named; each question asked and its
+/// answer go into `answers`, in order, the failed ones too.
+fn read_unread(core: &mut Core, answers: &mut Vec<Answer>) -> Vec<String> {
     let mut read = Vec::new();
     loop {
         let binding = derive(core);
@@ -313,10 +361,11 @@ fn read_unread(core: &mut Core) -> Vec<String> {
                 if core.resolved.contains_key(&key) {
                     continue;
                 }
-                let entry = match core
+                let outcome = core
                     .source
-                    .resolve(spec, &LoadContext::new(need.parent_path.clone()))
-                {
+                    .resolve(spec, &LoadContext::new(need.parent_path.clone()));
+                answers.push(Answer::resolve(spec, &need.parent_path, &outcome));
+                let entry = match outcome {
                     Ok(paths) => core::Ledger {
                         paths,
                         failure: None,
@@ -338,7 +387,9 @@ fn read_unread(core: &mut Core) -> Vec<String> {
             if core.document(path).is_some() || core.failed_reads.contains_key(path) {
                 continue;
             }
-            match core.source.read(path) {
+            let outcome = core.source.read(path).map(Arc::<str>::from);
+            answers.push(Answer::read(path, &outcome));
+            match outcome {
                 Ok(text) => {
                     core.make_document(path.clone(), text);
                     read.push(path.clone());
@@ -352,19 +403,18 @@ fn read_unread(core: &mut Core) -> Vec<String> {
     }
 }
 
-/// Reads the root file into an empty graph, then every file its extension lines name.
-fn read_root(core: &mut Core, path: &str) -> Result<(), Error> {
-    let fail = |reason: String| -> Error {
+/// Reads the root file into an empty graph, then every file its extension lines name, recording each question and
+/// answer in `answers` (also when it fails).
+fn read_root(core: &mut Core, path: &str, answers: &mut Vec<Answer>) -> Result<(), ReadError> {
+    let fail = |reason: String| -> ReadError {
         ReadError::new(
             format!("cannot read the root file {path}: {reason}"),
             vec![path.to_string()],
         )
-        .into()
     };
-    let paths = core
-        .source
-        .resolve(path, &LoadContext::new(""))
-        .map_err(|e| fail(e.0))?;
+    let outcome = core.source.resolve(path, &LoadContext::new(""));
+    answers.push(Answer::resolve(path, "", &outcome));
+    let paths = outcome.map_err(|e| fail(e.0))?;
     if paths.len() != 1 {
         return Err(fail(if paths.is_empty() {
             "the source resolved no file".to_string()
@@ -373,9 +423,11 @@ fn read_root(core: &mut Core, path: &str) -> Result<(), Error> {
         }));
     }
     let resolved = paths.into_iter().next().unwrap();
-    let text = core.source.read(&resolved).map_err(|e| fail(e.0))?;
+    let outcome = core.source.read(&resolved).map(Arc::<str>::from);
+    answers.push(Answer::read(&resolved, &outcome));
+    let text = outcome.map_err(|e| fail(e.0))?;
     core.make_document(resolved, text);
-    read_unread(core);
+    read_unread(core, answers);
     Ok(())
 }
 
@@ -407,16 +459,20 @@ pub(crate) struct ExpansionData {
     pub top_unreadable: Vec<usize>,
 }
 
-/// A loaded graph: its core, its binding, its diagnostics and its expansion. Immutable.
+/// A loaded graph: its core, its binding, its diagnostics and its expansion, and the answers its load got (spec 6.11),
+/// and their version, hashed at load. Immutable, with no interior mutability: a graph's handles are hash keys in
+/// programs (a `HashMap<Directive, _>`), and a cell here would trip clippy's `mutable_key_type` for every one of them.
 pub(crate) struct GraphData {
     pub core: Core,
     pub binding: Binding,
     pub diagnostics: Vec<LocatedDiagnostic>,
     pub expansion: ExpansionData,
+    pub answers: Vec<Answer>,
+    pub version: String,
 }
 
 impl GraphData {
-    fn finish(core: Core) -> Self {
+    fn finish(core: Core, answers: Vec<Answer>) -> Self {
         let binding = derive(&core);
         let mut diagnostics = Vec::new();
         for doc in &core.documents {
@@ -431,12 +487,20 @@ impl GraphData {
         }
         diagnostics.extend(binding.diagnostics.iter().cloned());
         let expansion = fill(&core, &binding);
+        let version = answers::version_of(&answers);
         GraphData {
             core,
             binding,
             diagnostics,
             expansion,
+            answers,
+            version,
         }
+    }
+
+    /// The version (spec 6.11): the answers' fingerprint, hashed at load.
+    pub(crate) fn version(&self) -> &str {
+        &self.version
     }
 
     pub(crate) fn exp(&self, id: ExpId) -> &ExpNode {
@@ -557,4 +621,38 @@ pub fn format_diagnostic(diagnostic: &LocatedDiagnostic, graph: Option<&Document
         out.push_str(&step.to_string());
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, RwLock};
+
+    use super::answers::Answer;
+    use super::Processor;
+    use crate::io::memory_source;
+
+    /// A plain load hashes nothing: the version is computed when first asked for, then kept; and each read's text is
+    /// held once, shared by the document's saved text and the load's answer.
+    #[test]
+    fn each_text_is_held_once() {
+        let files = Arc::new(RwLock::new(BTreeMap::from([(
+            "main.conf".to_string(),
+            "x 1;\n".to_string(),
+        )])));
+        let graph = Processor::new(memory_source(files), vec![])
+            .load("main.conf")
+            .unwrap();
+        assert_eq!(
+            graph.version(),
+            super::answers::version_of(&graph.0.answers)
+        );
+        let Some(Answer::Read {
+            text: Some(text), ..
+        }) = graph.0.answers.get(1)
+        else {
+            panic!("the root's read answer");
+        };
+        assert!(Arc::ptr_eq(text, &graph.0.core.documents[0].saved));
+    }
 }

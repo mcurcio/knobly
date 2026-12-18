@@ -767,6 +767,11 @@ writer` that the program supplies.
   turn. Code-point order is not UTF-16 code-unit order (a character above U+FFFF sorts after U+FFFF
   here, before U+E000 in a plain JavaScript sort). No conformance case has such a path yet.
 - In a binding whose I/O is asynchronous, both operations MAY be asynchronous.
+- **A source answers each call fresh**: `resolve` and `read` give what the medium holds when they are called, never an
+  answer kept from an earlier call. A watch (6.11) sees a change only through these answers, so a source that caches
+  never shows one. (The fetch source sits behind the browser's HTTP cache, which revalidates by its own rules: a
+  watch over it sees a change when the cache does.) The approved watch design page states this duty (owner,
+  2026-12-18, "Approved").
 - **The glob rule**, shared by the core (W3005 or E3001, above) and every source that takes globs: a spec is a
   glob when it holds `*` or `?`. Only the last path segment is matched: `*` matches any run of characters (empty
   included), `?` exactly one, every other character itself; nothing can be escaped. Neither can match `/`, since
@@ -816,10 +821,52 @@ writer` that the program supplies.
 
 | `file source` | source | MUST | The local filesystem. |
 | `file writer` | writer | MUST | The local filesystem: `check lost updates` with each file's text on disk first, then the staged write. |
+| `file notices` | change notices (4.4) | MUST | The local filesystem's own notices, for a watch (6.11): each start watches the directory of every target (not recursive) and notifies for a name of interest. Each binding's library is in 4.4. |
 | `fetch source`, `fetch writer` | both | MAY | HTTP. TypeScript only today. The fetch source's `resolve` fetches nothing: it returns a path as it is (a missing file is E3004, at `read`) and nothing for a glob (so W3005, 4.1). The fetch writer, per file: `GET` its URL, `check lost updates` with the body (a 404 is absent), then `PUT` (or the configured method) with the precondition `If-Match: <the GET's ETag>` when the GET gave one; a `412 Precondition Failed` is a lost update of that file. Without an ETag the window between the GET and the PUT stays open (a stated cost: the server cannot enforce it). |
 
 Each adapter is named after its medium and its port, and every binding ships the memory and file adapters for both
-ports; the names in each binding are [contract.md 5](contract.md#5-adapters).
+ports and the file notices; the names in each binding are [contract.md 5](contract.md#5-adapters). There is no
+memory notices adapter: a program that changes a memory source's map calls the watch's `check ()`.
+
+### 4.4 Change notices
+
+`change notices` is an optional port a watch (6.11) takes: it tells the watch that something it watches may have
+changed, so the watch looks at once instead of at its next check. It is never the judge of a change: the look
+through the document source is. Notices only make a change show sooner, and they cannot see everything (a network
+share never shows another machine's writes), so the watch keeps looking every `check seconds` whatever they do. The
+owner's answer, 2026-12-18 (Q1, general guidance): "Polling by default, and inotify where supported. And I would like
+to lean on existing language bindings and libraries"; then "A": the notices are optional, one library per language.
+
+- `start (targets, notify)` returns a `notice handle`. The watch calls it after each load with what that load asked:
+  `targets` is a `notice targets`, with `reads` (every resolved path the load read, failed reads included, in read
+  order) and `specs` (every path spec it resolved, as `watched spec`s: the `spec` and the `parent path` it was
+  resolved against, the root's with empty `parent path`, in resolve order). An adapter watches what it can of these
+  (the directory a spec or a path names, for the file names it would match), and MAY watch more: a notice for a file
+  of no interest costs one look.
+- `notify (kind)` takes a `notice kind`: `finished` when the platform says a write finished (a file closed after
+  writing, or renamed into a watched name), so the watch loads a changed answer at once; `changed` when something
+  changed and its writer may still be writing, so the watch waits for two looks to agree (6.11). A file created,
+  deleted, or renamed away from a watched name is `changed`: each is the middle of a save as often as its end (a save
+  that moves the old file aside, then writes a new one, deletes or empties it first), so loading at once would hand
+  over the file missing or empty. So is a notice that events were lost (the platform's queue overflowed). The
+  owner's question behind the two kinds, 2026-12-18 (Q2): "How do we detect a half-caught save? Is inotify atomic?";
+  the approved answer: a notice that says a write finished loads at once, polling waits for two looks in a row to
+  agree. `notify` MAY be called from any thread, any number of times, and after its handle is closed, when it does
+  nothing.
+- `notice handle`'s `close ()` stops the notices that start began. The watch starts the new notices before it closes
+  the old ones, so no change falls between them, and closes the last when the watch ends.
+- **A failure is not reported.** A `start` that fails, a `close` that fails, or notices that never come leave the
+  watch looking every `check seconds`: the clock is the guarantee, the notices an optimisation.
+
+`file notices ()` is each binding's adapter over the local filesystem, in the binding's files module ([contract.md
+5](contract.md#5-adapters)), one library per language (owner, 2026-12-18, Q1 "A"):
+
+| Binding | Library | `finished` | `changed` | Without it |
+|---|---|---|---|---|
+| TypeScript | Node's own `fs.watch` (no new dependency), one watcher per directory | never: `fs.watch` cannot tell a finished write | every notice | a directory that cannot be watched gives no notices |
+| Python | `watchdog`'s `Observer`, the optional extra `knobly[watch]` | closed after writing; moved, when its destination is a name of interest | modified, created, deleted; moved away from a name of interest; events lost | without `watchdog` installed, `file notices ()` raises `ImportError` naming the extra |
+| Rust | the `notify` crate, behind the cargo feature `watch` (a version that builds on the crate's minimum Rust) | `Access(Close(Write))`, `Modify(Name(To))`, and the destination of `Modify(Name(Both))` | any other `Modify` (`Name(From)`, the source of `Both`, and `Name(Any)` where the platform cannot tell the direction), `Create`, `Remove`; a rescan (events lost) | without the feature, `knobly::files::file_notices` does not exist |
+| C++ | Linux `inotify`, written by hand (a system header, no library): one descriptor per start, a reader thread with `poll ()` and a pipe or `eventfd` to stop it | `IN_CLOSE_WRITE`, `IN_MOVED_TO` | `IN_CREATE`, `IN_DELETE`, `IN_MOVED_FROM`, `IN_Q_OVERFLOW` (`IN_MODIFY` is not asked for: the close after it says more) | elsewhere `file_notices ()` returns notices that never fire |
 
 ## 5. Extensions
 
@@ -953,8 +1000,10 @@ again later.
 **Where operations live** (round 13 root cause 2; the owner's answer to question 1, 2026-10-29: he
 first picked "B graph.render()", then clarified: "The low level shouldn't "depend on" the middle layer — they should have different domain objects. The middle layer of objects can build on the lower layer domains"):
 
-1. The processor is the factory. It holds the document source and the extensions, and `load` is its
-   only operation. It belongs to the low level and returns only low-level objects.
+1. The processor is the factory. It holds the document source and the extensions, and `load` and `watch` are its
+   only operations (`watch each` is `watch` run for the program, 6.11): it stays the one maker of graphs. It belongs
+   to the low level and returns only low-level objects. (Before the watch, `load` was its only operation; the
+   approved watch design page made it "load and watch", owner, 2026-12-18, "Approved".)
 2. Every later operation is a method on the object the program holds, within that object's layer:
    the graph reads and saves itself (6.3); a render compares itself with another (7.1).
 3. Going up a layer is a free function of the upper layer that takes the lower object: `render
@@ -968,6 +1017,8 @@ first picked "B graph.render()", then clarified: "The low level shouldn't "depen
 | Spec name | Inputs | Output | Errors |
 |---|---|---|---|
 | `make processor` | `source` (a document source), `extensions` (optional, in order) | a `processor` | argument type error for an extension name that is not text; misuse error for a malformed, reserved or repeated one (5) |
+| `watch` | `root` (a path); options `overrides` (as `load`'s), `check seconds` (a number above 0; default 0.5), `notices` (a `change notices`, 4.4), and, where the platform has one, `signal` (an abort signal) | a `watch` (6.11) | raised at once, before anything is read: what `load` raises for `overrides`; misuse error for `check seconds` that is not a finite number above 0; `argument type error` for a `root` that is not text |
+| `watch each` | `root`, `on event` (a `watch listener`), and `watch`'s options | a `watcher` (6.11) | as `watch` |
 | `load` | root `path`; option `overrides` (name without `$` to `config text`, in order, 6.9) | a `document graph` | `read error` (with `paths`, the root path given) when the source cannot resolve the root to exactly one file or cannot read it; misuse error for a bad override name (not letters, digits and `_`: the one name check, 2.8); `argument type error` for an override that is not text; `bad text error` for an override's text the check of an override refuses (6.3). Never fails for anything in the files' text, an error or a warning (2.3). |
 
 - `load` resolves the root path through the source as an included file's spec is, so the root has
@@ -988,6 +1039,12 @@ first picked "B graph.render()", then clarified: "The low level shouldn't "depen
   file is read.
 - In a binding whose I/O is asynchronous, `load` and the graph's `read` and `save` MAY be
   asynchronous. `render` and `diff` MUST be synchronous and pure.
+- **Every load records its answers** (6.11): each `resolve` and `read` it asks the source, in order, with the
+  source's answer, failures included. The record is the graph's and internal; it gives the graph its `version` and a
+  watch its look.
+- **Programs use the processor and the graph, never implement them.** knobly makes both, so a member added to either
+  (as `watch` and `version` were) breaks no program. In TypeScript, where these are interfaces a program could
+  implement by hand, this is a stated rule: an object a program builds to stand for a graph is not supported.
 
 ### 6.3 Document graph
 
@@ -996,6 +1053,7 @@ first picked "B graph.render()", then clarified: "The low level shouldn't "depen
 | `root` | property | the root `document` |
 | `documents` | property | every document read, root first, then in first-read order; never shrinks. An ordered map from resolved path to `document`: a binding MUST offer both the ordered list and the lookup by path |
 | `overrides` | property | the overrides by name (without `$`), each as `config text` (6.9), in order (6.2); never saved. Python spells it as an editable mapping (binding guide, section 3) |
+| `version` | property | the fingerprint of this load: the SHA-256, as 64 lowercase hex digits, of the answers the document source gave the load (6.11). Fixed when the graph is loaded: edits, `set override`, `read ()` and `save` never change it. Two loads that got the same answers have the same version, whatever their overrides |
 | `set override (name, text or absent)` | method | add, change, or (with absent) remove one override without a reload. Checks `text` with the check of an override (below): `bad text error` located in `text`; `argument type error` when `text` is neither text nor absent; misuse error for a bad name |
 | `read ()` | method, I/O | resolve and read what `unread ()` names, through the graph's document source, repeating until nothing new is named; keeps every text and every failure it already had. Returns the resolved paths this call read (newly, not those read before), in read order |
 | `save (writer)` | method, I/O | 6.8 |
@@ -1350,6 +1408,143 @@ Cost: the rendered directive still mirrors the directive expansion (it adds `par
 an address and `error`), so two directive types of one shape exist, one per layer. The values and unreadables are
 one family each, shared by both (kno-umh.8; before milestone 4 there were three value families, 22 types).
 
+### 6.11 Watch: loading again when the files change
+
+A `watch` is a running loop that hands the program a new load each time the files change. It is knobly's first event
+API: before it, a program loaded once and looked at the files itself; the only change knobly reported was the list
+between two renders it already had (`diff`, 7.6). The owner asked for it, 2026-12-17: "note that any "watcher" or
+notification logic should be centralized in knobly as a feature of that project. Knobly already has an event API for
+emitting changes to the config; this idea is an extension of that functionality." The design page that this section
+records was approved by the owner on 2026-12-18 ("Approved"), with his answers of that day, each general guidance:
+Q1, on how a watch notices: "Polling by default, and inotify where supported. And I would like to lean on existing
+language bindings and libraries", then "A" (optional notices, one library per language: 4.4); Q2, on a save caught
+half done: "How do we detect a half-caught save? Is inotify atomic?", answered on the page as below (a notice that
+says a write finished loads at once; otherwise two looks in a row must agree); Q3, pull or callbacks: "Both" (the
+pull loop in every binding, plus a callback form built on it); Q4, the departures from his first sketch: "Yes".
+
+**Shape.** `processor.watch (root, options)` returns a `watch`; nothing is read until the program asks for the first
+event. The program takes events by pulling them, as it iterates (the binding's form: contract 6):
+
+- the first event is always the first load, so a program needs no separate `load` and misses nothing between them;
+- each later step looks again through the document source (below) and waits until the state it shows differs from
+  the last event sent;
+- `check ()` looks now, without waiting for the clock (a program that just saved, or a test);
+- `close ()` ends the loop quietly.
+
+`processor.watch each (root, on event, options)` is the callback form (Q3 "Both"): it runs the same loop for the
+program and calls `on event` (a `watch listener`) with each event, and returns a `watcher` with `check ()`, `close ()`
+and `join` (the binding's way to wait for the end and learn how it ended: contract 6).
+
+**Events.** A `watch event` is one of a closed list that may grow, `watch event kind`:
+
+- `loaded event` (`graph`): the files loaded. Problems in the files are the graph's diagnostics, as with `load`.
+- `unreadable event` (`error`, a `read error` whose `paths` name the root): the root could not be resolved to exactly
+  one file, or read.
+
+More kinds may be added later: a program MUST handle a kind it does not know (TypeScript, Python and C++ say so in
+their docs; a Rust enum is `#[non_exhaustive]`). An event says "here is the state now", never "this happened", so a
+state the program missed costs nothing (level-triggered, as a Kubernetes controller reconciles).
+
+**The answers** (6.2): every load records each question it asks the document source and the answer, in the order it
+asks: per `resolve (spec, load context)`, the spec, the parent path and the resolved paths (sorted by code point, 4.1)
+or "failed"; per `read (path)`, the path and the text or "failed". A source that throws, or answers with the wrong
+type (4.1), gives "failed"; the failure's message is not kept. A load that fails with a `read error` keeps the
+answers it got, so the look can see the root come back.
+
+**`version`** (6.3) is the SHA-256, as lowercase hex, of this encoding of the load's answers, in order:
+
+- per resolve: the byte `R`, lp(spec), lp(parent path), then `F` (failed), or `P`, the count of paths as an unsigned
+  64-bit big-endian number, and lp(path) for each path in code point order;
+- per read: the byte `D`, lp(path), then `F` (failed), or `T` and lp(text);
+- lp(s) is the length of s in UTF-8 bytes, as an unsigned 64-bit big-endian number, then those bytes. A lone surrogate
+  is written as U+FFFD, as `TextEncoder` writes it.
+
+So the version is the same text in every binding (the shared cases, `conformance/watch/version.json`, pin it), and it
+names which files each path spec named as well as every text, so an include that starts matching a file, or a file
+deleted, changes it. TypeScript, C++ and Rust compute SHA-256 with a small hand-written function of their own (no
+synchronous one works in both Node and a browser; C++ and Rust have none in their standard libraries), tested against
+the NIST vectors; Python uses `hashlib`. The loop never decides by the version: it compares the answers themselves, so
+a hash collision cannot hide a change.
+
+**The look.** To look is to ask the source again every question the last load asked (each recorded `resolve` and
+`read`, in order) and compare the answers with that load's: the same paths (sorted) or "failed", the same text or
+"failed". Only the document source is asked, so every source can be watched as it is (4.1: it answers each call
+fresh). Prior art: a polling observer (`watchdog`'s `PollingObserver`, chokidar's `usePolling`), done through the
+source instead of the disk; and webpack's watchpack, which watches a build's files, folders and missing files, as the
+look asks about every path, glob and failed read.
+
+**The loop.** One step of a pull:
+
+1. The first step loads and hands over the result: `loaded`, or `unreadable` when the load fails with a `read error`.
+2. Every later step looks at once on entering it. While the answers equal the last load's, it waits for the next
+   reason to look: a notice (4.4), `check ()`, `close ()`, or `check seconds` (default 0.5) since the last look.
+3. When a look's answers differ from the last load's: if that look was asked for by `check ()` or a `finished` notice,
+   the watch loads at once. Otherwise (the clock, a `changed` notice, or the look on entering a step) it loads only
+   when this look's answers equal the previous look's (two looks in a row agree); else it remembers this look's
+   answers and waits for the next reason to look. On the clock alone, a save caught half done (a file emptied before
+   it is written, one of several files written) is so handed over only if its writer pauses longer than `check
+   seconds` mid-save. With notices the guard is weaker, a stated cost: two `changed` notices can bring two looks that
+   agree within moments of each other (a writer that pauses briefly between steps), and a `finished` notice for any
+   watched file loads the whole set at once, so a save that writes several files can be handed over after its first
+   file finishes; the next notice brings the rest, as a later event. Prior art: chokidar's `awaitWriteFinish`. A reason that comes while the watch is busy (looking or loading) is kept, the
+   strongest (check or finished) first, for the next wait.
+4. After a load, the watch restarts its notices (4.4) and hands over an event only when the state differs from **the
+   last event sent**: `loaded` after `loaded` only when the answers differ (compared exactly, not by version);
+   `unreadable` never twice in a row; `loaded` after `unreadable` always. Otherwise the step goes back to waiting.
+5. Nothing queues: the watch looks only while a step is in progress, so a program that takes a minute over one event
+   gets, on its next step, the files as they are then.
+
+| What happens | Events |
+|---|---|
+| the watch starts | `loaded` v1 (or `unreadable`) |
+| a file is saved with new text | `loaded` v2 |
+| a file is saved with the same text, or touched | none (the same answers) |
+| an include or a glob starts matching a new file, or stops | `loaded` v3 (the answers to "which files?" changed) |
+| the root file is deleted, then put back as it was | `unreadable`, then `loaded` with the version from before the delete |
+| the root stays unreadable for an hour, for whatever reasons | one `unreadable`, not one per look |
+| a file is saved with a syntax error | `loaded` v4: the error is in the graph's diagnostics, as with `load` |
+| the program spends a minute on one event while three saves land | one `loaded`, for the files as they are when it asks again |
+
+**Overrides.** Each load of a watch takes the watch's own `overrides`, checked once when the watch is made (so
+`watch` raises at once what `load` would raise for them). A `set override` a program makes on a graph the watch
+handed over is that graph's alone: the next load does not carry it.
+
+**Closing.** `close ()` is safe at any time, more than once, and (where the binding has threads) from any thread:
+
+- a step waiting for the next event ends at once (the iteration ends: TypeScript's `done`, Python's
+  `StopIteration`, C++'s empty `std::optional`, Rust's `None`);
+- a load in progress finishes first, and its result is not handed over: no event comes after `close ()`;
+- ending an iteration early (`break`) closes the watch; so does dropping it in Rust and destroying it in C++.
+  Destroying a C++ watch while another thread is inside its `next ()` is a precondition violation (as with
+  `std::thread`): close it, and destroy it only after that thread has returned.
+- `check ()` is safe from any thread too, also while another thread waits in the next step.
+
+Where the platform has an abort signal (TypeScript's `AbortSignal`), the `signal` option ends the watch as Node's
+`fs.promises.watch` does: aborting it rejects the waiting step, or the next one, with the platform's abort error (an
+`AbortError`), and a signal already aborted rejects the first step.
+
+**The callback form.** `watch each` runs the pull loop and calls `on event` with each event, one at a time:
+
+- TypeScript runs it on the event loop; a listener that returns a promise is awaited before the next look. Python,
+  C++ and Rust run it on one thread of knobly's.
+- A listener that raises (panics, in Rust) ends the watcher; `join` raises that error (contract 6).
+- `close ()` from inside the listener only asks: the listener's call returns, then the watcher ends. It never waits
+  for its own thread.
+- In the callback form the source and the notices are called from knobly's thread, so they must be safe to call from
+  there. The C++ memory source is not while the program edits its map.
+
+**Errors.** `watch` and `watch each` raise only at once (6.2's table). Once running, a watch never fails: a source that
+cannot answer gives "failed" answers, a root that cannot be read is an `unreadable` event, problems in the text are a
+graph's diagnostics, and a notices failure is not reported (4.4). Only an abort (where the platform has a signal) or,
+in the callback form, the listener's own error ends it with an error.
+
+Costs (stated on the approved page): an edit shows 0.5 to 1.0 s after it lands without notices (`check seconds` and
+the two looks; a program that saved calls `check ()`), and at once after a `finished` notice; each look reads every
+file the load read again (20 files: about 40 source calls each half second), cheap on a disk, so a program raises
+`check seconds` against an HTTP source; on a network share, new names may take as long as the mount's directory cache
+(60 s by default for NFS, nfs(5)) to show, and notices never see another machine's writes. Deferred: an asyncio form
+in Python. Not planned: a change list inside the watch (a program compares graphs itself).
+
 ## 7. Rendered tree (the middle layer)
 
 The rendered tree is directives after expansion: variables replaced, snippets and extension files
@@ -1528,6 +1723,12 @@ Rules for every binding:
   builds a layer, raises its claim, and skips nothing at its claimed level. (The `needs` tokens of the written and
   load cases stay as a record of what each case uses; the driver reads `include` from them for the level.)
 - Every output follows the byte rules of `conformance/format.md`, applied by the driver.
+
+The watch (6.11) has shared data but no driver corpus: `conformance/watch/version.json` holds the version cases (a
+load's answers in order, and the hex each gives, hand-derived from 6.11's encoding), which each binding's own tests
+read, since adding `version` to the driver's load dump would fail every binding until each has built it. The events
+table and the loop rules are tested per binding (the adapter protocol has no steps in time, notices or `check ()`),
+each binding's tests mirroring the one table of 6.11.
 
 Not covered by any shared case today (each binding tests these on its own): the diagnostics sink; `error (...)`; an
 extension that returns several specs, an empty glob among them (4.1: resolution goes on past W3005; the include

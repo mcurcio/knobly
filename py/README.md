@@ -5,7 +5,9 @@ from [`grammar/Knobly.g4`](../grammar/Knobly.g4), the language's one specificati
 needs Python 3.11 or later and has one dependency, `antlr4-python3-runtime` 4.13.2 (the same
 version as the generator).
 
-Install it from [PyPI](https://pypi.org/project/knobly/) with `pip install knobly`. Each release also attaches the
+Install it from [PyPI](https://pypi.org/project/knobly/) with `pip install knobly`; `pip install 'knobly[watch]'` adds
+the optional [`watchdog`](https://pypi.org/project/watchdog/) 7.1.1, which `knobly.files.file_notices()` needs (the
+watch itself needs nothing). Each release also attaches the
 same wheel and sdist to the GitHub Release (see the [root README](../README.md#install)).
 
 ## What it has
@@ -34,12 +36,12 @@ One namespace per layer (binding guide rule 9):
 
 | Import | What it has |
 |---|---|
-| `knobly` | The shared and io layers: `ConfigText`, `quote`, `text`, positions, places, origins and steps, `Diagnostic`, `LocatedDiagnostic`, `Diagnostics`, `DiagnosticCode`, `Severity`, the error classes, `PROGRAM_CODE`, the document source and writer ports, `memory_source`, `memory_writer`, `check_lost_updates` |
+| `knobly` | The shared and io layers: `ConfigText`, `quote`, `text`, positions, places, origins and steps, `Diagnostic`, `LocatedDiagnostic`, `Diagnostics`, `DiagnosticCode`, `Severity`, the error classes, `PROGRAM_CODE`, the document source and writer ports, `memory_source`, `memory_writer`, `check_lost_updates`, the change notices port (`ChangeNotices`, `NoticeTargets`, `WatchedSpec`, `Notify`, `NoticeKind`, `NoticeHandle`) |
 | `knobly.syntax` | The syntax tree: `parse`, `Syntax`, `Token`, `Node`, `TokenRange`, `span_of`, `text_of`, `TokenKind`, `NodeKind`, `MAX_NESTING` |
-| `knobly.written` | The low level: `Processor`, `DocumentGraph`, the written types, the expansion and its expanded values (`ExpandedWord` ... `ExpandedIndex`), the extension port (`Extension`, `ExtensionUse`), its kind lists and limits, `format_diagnostic`, and the written values `Word`, `String`, `List`, `Slice`, `Index` and `Reference` (import the module, `from knobly import written`, so `written.List` never replaces `typing.List`). It never imports the rendered layer |
+| `knobly.written` | The low level: `Processor`, `DocumentGraph`, the watch (`Watch`, `Watcher`, `WatchEvent`, `LoadedEvent`, `UnreadableEvent`, `WatchEventKind`, `WatchListener`), the written types, the expansion and its expanded values (`ExpandedWord` ... `ExpandedIndex`), the extension port (`Extension`, `ExtensionUse`), its kind lists and limits, `format_diagnostic`, and the written values `Word`, `String`, `List`, `Slice`, `Index` and `Reference` (import the module, `from knobly import written`, so `written.List` never replaces `typing.List`). It never imports the rendered layer |
 | `knobly.rendered` | The rendered layer: `render`, `Rendered`, `RenderedBlock`, `Directive`, addresses, `KeyRule` and the change classes. It reaches the low level only through `knobly.written`'s public names |
 | `knobly.include` | `include()`: the include extension |
-| `knobly.files` | `file_source()` and `file_writer()`: files on disk |
+| `knobly.files` | `file_source()`, `file_writer()` and `file_notices()`: files on disk (`file_notices()` needs the extra `knobly[watch]`) |
 
 Every block has one shape (spec 2.11): a written block (statements), an expansion block (directive expansions) and
 a rendered block (directives) are each a `Sequence` (iterate, `len`, `block[i]`, `IndexError` out of range) with
@@ -94,6 +96,44 @@ a rendered block (directives) are each a `Sequence` (iterate, `len`, `block[i]`,
   `graph.diagnostics` is the one list a render shows. A variable's `references()` are
   lexical: the `$name`s in its own file that it declares. A use in an included file is resolved per copy, so it is
   only in `wins()` and `shadowed_at()`. Guide: [Editing and saving](https://mcurcio.github.io/knobly/editing/).
+- **The watch: loading again when the files change** (spec 6.11). `processor.watch(root, *, overrides=None,
+  check_seconds=0.5, notices=None)` returns a `Watch`; nothing is read until the first event is asked for.
+  `for event in watch:` blocks and yields a `LoadedEvent(graph)` (its first event is the first load) or an
+  `UnreadableEvent(error)` (the root cannot be resolved to one file or read; a `ReadError` naming the root), each
+  time the state the source shows differs from the last event sent. Match on the classes and keep a `case _:` arm:
+  more kinds may come. Each step looks again through the document source, asking every question the last load
+  asked (each `graph` keeps them: `graph.version` is their SHA-256, the same text in every binding, fixed at
+  load). A changed answer loads at once after `watch.check()` or a `finished` notice, otherwise once two looks in a
+  row agree, so a save caught half done is not handed over; it looks every `check_seconds` whatever the notices
+  do. `check()` and `close()` are safe from any thread, also while another blocks in the loop; `close()` ends a
+  waiting step at once (a load in progress finishes and is not handed over). `with watch:`, a `break` and a raise
+  out of the loop close it too. Each load takes the watch's own `overrides`, checked when it is made (`watch`
+  raises at once what `load` would); a `set_override` on a handed-over graph is not carried. A memory source has
+  no notices: a program that changes its map calls `check()`. `file_notices()` (`knobly[watch]`, on `watchdog`'s
+  `Observer`) watches the directories of what the last load read: a file closed after writing, or moved into a
+  watched name, is `finished`; one modified, created, deleted or moved away is `changed`.
+
+  ```python
+  from knobly.files import file_notices, file_source
+  from knobly.written import LoadedEvent, Processor, UnreadableEvent
+
+  with Processor(source=file_source()).watch("app.conf", notices=file_notices()) as watch:
+      for event in watch:  # close() from another thread ends it
+          match event:
+              case LoadedEvent(graph):
+                  apply(graph)
+              case UnreadableEvent(error):
+                  print(error)
+              case _:
+                  pass
+  ```
+
+  `processor.watch_each(root, on_event, ...)` runs the same loop on one knobly thread (a daemon) and calls
+  `on_event` with each event, so the source and the notices are called from that thread too. It returns a
+  `Watcher` with `check()`, `close()` and `join(timeout=None)`, which waits for the end and re-raises the
+  listener's exception (a listener that raises ends the watcher), or raises `TimeoutError` when it has not ended
+  within `timeout` seconds. `close()` from inside the listener only asks: the call returns, then the watcher ends;
+  `join()` there raises `RuntimeError`. There is no asyncio form yet.
 - **The rendered tree.** `render(graph)` builds on the low level: it expands variables, snippets and included
   files into directives (`block`, `tree.block.walk()`). A directive's values are the low level's expanded values,
   the same objects its directive expansion holds, one class per kind (`ExpandedWord`, `ExpandedString`,

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -21,6 +22,7 @@
 
 #include <knobly/detail/arena.hpp>
 #include <knobly/detail/raise.hpp>
+#include <knobly/detail/written/answers.hpp>
 #include <knobly/support/view.hpp>
 #include <knobly/written.hpp>
 
@@ -338,6 +340,15 @@ struct graph_core : node {
     std::uint64_t version = 0;
     binding_core* binding = nullptr;  // the cache, held (one count); its version below
     std::uint64_t binding_version = 0;
+    /// What its load asked the source and the answers, in order (spec 6.11); recorded only while `loading`, then
+    /// handed to the load's result.
+    std::vector<answer> answers;
+    bool loading = false;
+    /// The answers its load got, shared with the load's result (a watch's), until the version is first asked for;
+    /// then only the version they give is kept (spec 6.3: hashed on first use, so a plain load hashes nothing).
+    std::shared_ptr<const std::vector<answer>> load_answers;
+    std::once_flag version_once;
+    std::string load_version;
 
     graph_core() = default;
     graph_core(const graph_core&) = delete;

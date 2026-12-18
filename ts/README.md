@@ -16,12 +16,12 @@ The user guide, with every sample in TypeScript, Python and C++: [https://mcurci
 
 | Import | What it has |
 |---|---|
-| `knobly` | The shared layer and the I/O ports: places, origins, diagnostics (`Diagnostics`, `DiagnosticCode`, `Severity`), the error classes, config text (`quote`, `text`), `PlaceKind`, `StepKind`, `WalkControl`, `PROGRAM_CODE`. It does no input or output; `memorySource(files)` and `memoryWriter(files)` keep texts in one object; `checkLostUpdates(files, current)` is the one lost-update check every writer calls |
+| `knobly` | The shared layer and the I/O ports: places, origins, diagnostics (`Diagnostics`, `DiagnosticCode`, `Severity`), the error classes, config text (`quote`, `text`), `PlaceKind`, `StepKind`, `WalkControl`, `PROGRAM_CODE`. It does no input or output; `memorySource(files)` and `memoryWriter(files)` keep texts in one object; `checkLostUpdates(files, current)` is the one lost-update check every writer calls; the change notices port (`ChangeNotices`, `NoticeTargets`, `NoticeHandle`, `NoticeKind`) |
 | `knobly/syntax` | The syntax layer: `parse`, `spanOf`, `textOf`, `Token`, `Node`, `TokenKind`, `NodeKind`, `MAX_NESTING` |
-| `knobly/written` | The low level: `knobly(...)`, the document graph and its statements, values and variables, `formatDiagnostic`, `StatementKind`, `ValueKind`, `VariableKind`, `UnreadableReason`, the limits (`MAX_DEPTH`, `MAX_DIRECTIVES`, `MAX_EXPANDED_NESTING`, `MAX_SAFE_INTEGER`, `RESERVED`, `VARIABLE_NAME`) |
+| `knobly/written` | The low level: `knobly(...)`, the document graph and its statements, values and variables, `formatDiagnostic`, `StatementKind`, `ValueKind`, `VariableKind`, `UnreadableReason`, the watch (`Watch`, `Watcher`, `WatchEvent`, `WatchEventKind`, `WatchOptions`), the limits (`MAX_DEPTH`, `MAX_DIRECTIVES`, `MAX_EXPANDED_NESTING`, `MAX_SAFE_INTEGER`, `RESERVED`, `VARIABLE_NAME`) |
 | `knobly/rendered` | The rendered tree: `render(graph)`, `Rendered`, `Directive`, `Address`, `Change`, `ChangeKind` |
 | `knobly/include` | `include()`: the include extension |
-| `knobly/node` | `fileSource()` and `fileWriter()`: files on disk |
+| `knobly/node` | `fileSource()`, `fileWriter()` and `fileNotices()`: files on disk |
 | `knobly/browser` | `fetchSource(fetch)` and `fetchWriter(fetch, options?)`: files over `fetch` |
 
 Adapters are named by medium (`memory`, `file`, `fetch`) and port (`source`, `writer`). A memory source reads the
@@ -36,7 +36,7 @@ the package's classes implement the generated interfaces. The core has three lay
   `textOf(syntax, syntax.root)` gives the text back. Node kinds are `document`, `directive`,
   `block`, `list`, `slice` and `error`.
 - **The low level: the files as written.** `knobly({ source, extensions })` makes a processor, and `load` is
-  its only operation: `await processor.load(path, { overrides })` reads the root file and every file it includes
+  its main operation (`watch` loads again when the files change, below): `await processor.load(path, { overrides })` reads the root file and every file it includes
   and returns the document graph: the documents (`savedText`, `text`, `block`), their statements and values, the
   include copies, the variables and what each `$name` reads at each place. Overrides are values the program passes
   in by name, as knobly text; each wins over every `@set` of its name. Every edit and override takes config
@@ -112,6 +112,21 @@ the package's classes implement the generated interfaces. The core has three lay
   ```
 
   Guide: [Getting started](https://mcurcio.github.io/knobly/getting-started/).
+- **The watch.** `processor.watch(path, options?)` loads the root file and loads it again whenever what the load
+  read changes (spec 6.11). It is an async iterable of events: `loaded` (a new graph, whose `version` differs from
+  the last one sent) and `unreadable` (the root cannot be read, with its `ReadError`). Nothing is read until the first
+  `next()`. It looks at what the last load read every `checkSeconds` (default 0.5), and at once on a notice from
+  `notices` (for files, `fileNotices()` from `knobly/node`) or on `watch.check()`; a load is sent only when two
+  looks agree, so a save caught half-written is not. `watch.close()`, a `break`, or an aborted `signal` ends it.
+  `processor.watchEach(path, onEvent, options?)` is the callback form: it awaits `onEvent` for each event and returns
+  a `Watcher` (`check()`, `close()`, and `done`, which settles when the watch ends). Every loaded graph has a
+  `version`: the SHA-256, in hex, of what its load read.
+
+  ```ts
+  for await (const event of knobly({ source: fileSource() }).watch("main.conf", { notices: fileNotices() })) {
+    if (event.kind === WatchEventKind.Loaded) apply(event.graph);
+  }
+  ```
 
 Every sample in the guide is a file that `pnpm test` runs (`examples/`). The language is
 [the language reference](https://mcurcio.github.io/knobly/language/).

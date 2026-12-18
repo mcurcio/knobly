@@ -211,8 +211,13 @@ def class_tree(model: Model) -> str:
     return "\n".join(out).rstrip("\n")
 
 
+UNBUILT = "not yet built"  # a cell for what the spec specifies and a binding has not built yet (Language.unbuilt)
+
+
 def concept_cell(model: Model, c: Concept, language: Language) -> str:
     lang = language.key
+    if c.name in language.unbuilt:
+        return UNBUILT
     if lang not in c.languages:
         return language.omitted_as(c.name, c.nature)
     if c.is_ == "native":
@@ -232,7 +237,7 @@ def function_cell(model: Model, f: Function, language: Language, call: bool = Fa
     lang = language.key
     mod = model.function_module(f, lang)
     if mod is None:
-        return "none"
+        return UNBUILT if f.name in language.unbuilt else "none"
     fac = (f.factory or {}).get(lang)
     if fac == "package function":
         name = f"{model.package}(...)"
@@ -263,7 +268,7 @@ def layer_names(layer: str) -> Callable[[Model], str]:
             if k.layer == layer:
                 rows.append(row(f"`{k.name}` (kind list)", lambda lang, k=k: (  # type: ignore[misc]
                     f"`{lang.type_case(k.name)}` ({lang.enum_form})" + (f" (`{model.kind_module(k, lang.key)}`)" if k.module else "")
-                    if lang.key in k.languages else lang.omitted_as(k.name, "kind list"))))
+                    if lang.key in k.languages else UNBUILT if k.name in lang.unbuilt else lang.omitted_as(k.name, "kind list"))))
         if layer == model.registry_layer:
             rows.append(row("`diagnostic code`", lambda lang: f"`{lang.type_case('diagnostic code')}` ({lang.enum_form})"))
             for g in model.groups:
@@ -291,14 +296,20 @@ def member_name(language: Language, c: Concept, m: Member) -> str:
 
 
 def call_params(language: Language, params: List[Param]) -> str:
-    return language.call_params([(language.function_case(p.name), p.passed, p.optional) for p in params])
+    """The parameters the binding has (a native type it lacks takes its parameter away), in its call form."""
+    return language.call_params([(language.function_case(p.name), p.passed, p.optional) for p in params
+                                 if language.key in p.languages])
 
 
 def member_ref(model: Model, c: Concept, m: Member, language: Language, receiver: str) -> str:
     """A member in one binding: a trait's documentation form, a property's read, or a method's call with its
     parameters; after ``receiver.`` when the row names one."""
+    if c.name in language.unbuilt or f"{c.name}.{m.name}" in language.unbuilt:
+        return UNBUILT
     if language.key not in c.languages:
         return language.omitted_as(c.name, c.nature)
+    if language.key not in m.languages:
+        return "none"
     if m.trait is not None:
         return language.trait_forms[m.trait]
     name = member_name(language, c, m)
@@ -310,7 +321,7 @@ def call_ref(model: Model, f: Function, language: Language) -> str:
     """A free function's call with its parameters, and where it is imported from; none where the binding lacks it."""
     mod = model.function_module(f, language.key)
     if mod is None:
-        return "none"
+        return UNBUILT if f.name in language.unbuilt else "none"
     fac = (f.factory or {}).get(language.key)
     params = call_params(language, f.params)
     if fac == "package function":
@@ -346,10 +357,14 @@ def trait_ref(model: Model, trait: str, language: Language) -> str:
         return ", ".join(f"`{mod}`: " + (f"`{model.package}{language.sep}{language.modules[mod]}`" if mod in language.modules else "none")
                          for mod in MODULES)
     if trait == "omit":
-        gone = [f"`{c.name}`" for c in model.concepts if language.key not in c.languages and c.module is None]
-        gone += [f"`{k.name}`" for k in model.kinds if language.key not in k.languages and k.module is None]
+        gone = [f"`{c.name}`" for c in model.concepts
+                if language.key not in c.languages and c.module is None and c.name not in language.unbuilt]
+        gone += [f"`{k.name}`" for k in model.kinds
+                 if language.key not in k.languages and k.module is None and k.name not in language.unbuilt]
         gone += [f"the `{mod}` module" for mod in MODULES if mod not in language.modules]
         return ", ".join(gone) or "nothing"
+    if trait == "unbuilt":
+        return ", ".join(f"`{name}`" for name in sorted(language.unbuilt)) or "nothing"
     if trait == "names":
         return ", ".join(f"`{name}`" for _, name, _ in language.trait_names(model)) or "none"
     if trait == "error roots":

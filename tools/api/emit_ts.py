@@ -78,18 +78,19 @@ LANGUAGE = Language(
                            "number first"),  # {got}: null, array or typeof
     modules={"files": "node", "fetch": "browser", "include": "include", "highlight": "highlight"},
     factory_forms={"processor": "package function"},  # knobly({ source }); every other factory is a class
-    native={"platform fetch": "typeof globalThis.fetch"},  # a native type is the platform's, never declared here
+    native={"platform fetch": "typeof globalThis.fetch", "abort signal": "AbortSignal"},  # the platform's, never declared here
     # Prettier, pinned exactly in ts/package.json and installed by pnpm install; its options are here (no config file,
     # so the hand-written code's editors do not pick them up) and otherwise its defaults.
     formatter=Formatter(".ts", (("ts/node_modules/.bin/prettier", "--write", "--no-config", "--no-editorconfig",
                                  "--print-width", "120", "--log-level", "warn"),)),
     trait_forms={
         "people form": "`toString()`",
-        "iterate": "`[Symbol.iterator]()`",
+        "iterate": "`[Symbol.iterator]()`; with `io`, `[Symbol.asyncIterator]()`",
         "count": "`length`",
         "index": "`at(i)`, absent out of range",
         "walk": "`walk(visit)`, callback returns `WalkControl`",
         "collect": "`collect(read)`",
+        "join": "`done`, a `Promise` that rejects with the listener's error",
         "io": "returns a `Promise`",
         "passed: keyword": "positional",
         "passed: option": "one options object (`load(path, { overrides })`)",
@@ -235,8 +236,12 @@ def member_lines(model: Model, c: Concept, m: Member, ctx: Ctx) -> List[str]:
     out = member_doc(model, m.doc, m.params, model.raised(m.errors, m.when), m.order, "  ")
     if m.trait == "people form":
         return out + ["  toString(): string;"]
+    if m.trait == "iterate" and m.io:
+        return out + [f"  [Symbol.asyncIterator](): AsyncIterator<{ts_type(m.type.item, ctx)}>;"]
     if m.trait == "iterate":
         return out + [f"  [Symbol.iterator](): Iterator<{ts_type(m.type.item, ctx)}>;"]
+    if m.trait == "join":
+        return out + ["  readonly done: Promise<void>;"]
     if m.trait == "count":
         return out + ["  readonly length: number;"]
     if m.trait == "index":
@@ -274,6 +279,9 @@ def concept_lines(model: Model, c: Concept, ctx: Ctx) -> List[str]:
         return out + [f"export type {name} = string;"]
     if c.nature == "callback":
         assert c.callback is not None
+        if c.io:  # the program's function may be async: the caller awaits what it returns (`=> R | Promise<R>`)
+            result = ts_type(c.callback.args[-1], ctx)
+            return out + [f"export type {name} = {ts_type(c.callback, ctx)} | Promise<{result}>;"]
         return out + [f"export type {name} = {ts_type(c.callback, ctx)};"]
     gen, names = generic(c.type_parameters)
     cctx = Ctx(model, ctx.here, names)

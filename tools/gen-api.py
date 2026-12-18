@@ -88,8 +88,12 @@ def check_layers(schema: tuple) -> None:
     api["layers"].append({"name": "planted", "holds": "a planted layer", "may import": [api["registry layer"]], "namespace": "own"})
     api["concepts"].append({"name": "widget", "layer": "planted", "nature": "record", "doc": "a planted record",
                             "members": [{"name": "size", "member": "property", "type": "integer", "doc": "its size"}]})
-    model = Model(api, diagnostics, protocol, [*LANGUAGES, stub.LANGUAGE])
+    every = Model(api, diagnostics, protocol, [*LANGUAGES, stub.LANGUAGE])
     for key, emitter in [*EMITTERS.items(), ("stub", stub)]:
+        # Each binding's emitter renders the model of its own binding, as `gen-api.py <lang>` builds it (a member another
+        # binding has and this one has not, Language.unbuilt or a native type it lacks, is not in it); the stub renders
+        # the docs tables too, so it gets every binding's model, as check_stub's.
+        model = every if key == "stub" else Model(api, diagnostics, protocol, [emitter.LANGUAGE])  # type: ignore[attr-defined]
         files = emitter.render(model)  # type: ignore[attr-defined]
         widget = emitter.LANGUAGE.type_case("widget")  # type: ignore[attr-defined]
         if not any(name.startswith("planted.") and widget in text for name, text in files.items()):

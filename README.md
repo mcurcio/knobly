@@ -164,6 +164,7 @@ language.
 | change a config from a program and save it back | [Editing and saving](https://mcurcio.github.io/knobly/editing/) |
 | use variables, snippets and included files | [Variables, snippets and includes](https://mcurcio.github.io/knobly/variables/) |
 | report your own problems in a user's config | [Diagnostics and your own checks](https://mcurcio.github.io/knobly/diagnostics/) |
+| load the config again each time its files change | [Watching files](https://mcurcio.github.io/knobly/watching/) |
 | see how the three languages' APIs differ | [How the bindings differ](https://mcurcio.github.io/knobly/differences/) |
 | look up a language's full API | [TypeScript](ts/README.md), [Python](py/README.md), [C++](cpp/README.md) |
 
@@ -184,10 +185,10 @@ Each layer is its own import:
 |---|---|---|---|
 | what every layer shares, and the ports | `knobly`: `quote`, `text`, `ConfigText`, `memorySource`, `memoryWriter`, `Diagnostics`, `KnoblyError`, `DocumentSource`, `Place`, ... | `knobly`: `quote`, `text`, `ConfigText`, `memory_source`, `memory_writer`, `Diagnostics`, `KnoblyError`, `DocumentSource`, `Place`, ... | `knobly`: `quote`, `text`, `config_text`, `memory_source`, `memory_writer`, `diagnostics`, `knobly_error`, `document_source`, `place`, ... |
 | the syntax tree | `knobly/syntax`: `parse`, `spanOf`, `textOf`, `Syntax`, `Token`, `Node`, `TokenKind`, ... | `knobly.syntax`: `parse`, `span_of`, `text_of`, `Syntax`, `Token`, `Node`, `TokenKind`, ... | `knobly::syntax`: `parse`, `span_of`, `text_of`, `syntax`, `token`, `node`, `token_kind`, ... |
-| the low level | `knobly/written`: `knobly`, `formatDiagnostic`, `DocumentGraph`, `Statement`, `StatementKind`, ... | `knobly.written`: `Processor`, `format_diagnostic`, `DocumentGraph`, `Statement`, `StatementKind`, ... | `knobly::written`: `processor`, `format_diagnostic`, `document_graph`, `statement`, `statement_kind`, ... |
+| the low level | `knobly/written`: `knobly`, `formatDiagnostic`, `DocumentGraph`, `Watch`, `Statement`, `StatementKind`, ... | `knobly.written`: `Processor`, `format_diagnostic`, `DocumentGraph`, `Watch`, `Statement`, `StatementKind`, ... | `knobly::written`: `processor`, `format_diagnostic`, `document_graph`, `watch`, `statement`, `statement_kind`, ... |
 | the rendered tree | `knobly/rendered`: `render`, `Rendered`, `Directive`, `KeyRule`, ... | `knobly.rendered`: `render`, `Rendered`, `Directive`, `KeyRule`, ... | `knobly::rendered`: `render`, `rendered`, `directive`, `key_rule`, ... |
 | the include extension | `knobly/include`: `include`, ... | `knobly.include`: `include`, ... | `knobly::extensions`: `include`, ... |
-| files on disk | `knobly/node`: `fileSource`, `fileWriter`, ... | `knobly.files`: `file_source`, `file_writer`, ... | `knobly::files`: `file_source`, `file_writer`, ... |
+| files on disk | `knobly/node`: `fileSource`, `fileWriter`, `fileNotices`, ... | `knobly.files`: `file_source`, `file_writer`, `file_notices`, ... | `knobly::files`: `file_source`, `file_writer`, `file_notices`, ... |
 | files over `fetch` | `knobly/browser`: `fetchSource`, `fetchWriter`, ... | none | none |
 | highlighting, with no parser runtime | `knobly/highlight`: `highlight`, `HighlightSpan`, `HighlightClass`, ... | none | none |
 <!-- end generated -->

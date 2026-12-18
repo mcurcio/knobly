@@ -3,12 +3,14 @@
  */
 
 import { randomBytes } from "node:crypto";
+import { watch, type FSWatcher } from "node:fs";
 import { readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { globToRegExp, hasGlob } from "./graph/glob.js";
 import { checkLostUpdates } from "./source.js";
 import type { NodeFunctions } from "./gen/api/io.js";
+import { NoticeKind } from "./gen/api/kinds.js";
 
 export const fileSource: NodeFunctions["fileSource"] = () => {
   return {
@@ -88,3 +90,48 @@ async function readIfThere(path: string): Promise<string | undefined> {
     throw error;
   }
 }
+
+/**
+ * Change notices from Node's `fs.watch`: one watcher per directory of interest (not recursive), each notice filtered
+ * to the names the last load asked about (a file read, a file a spec names, a glob's matches). `fs.watch` cannot tell
+ * a finished write from one in progress, so every notice is "changed" and the watch waits for two looks to agree. A
+ * directory that cannot be watched (missing, or no notices on this platform) gives no notices: the watch's clock
+ * covers it.
+ */
+export const fileNotices: NodeFunctions["fileNotices"] = () => {
+  return {
+    start(targets, notify) {
+      const interest = new Map<string, { readonly names: Set<string>; readonly patterns: RegExp[] }>();
+      const entry = (directory: string): { readonly names: Set<string>; readonly patterns: RegExp[] } => {
+        let found = interest.get(directory);
+        if (found === undefined) interest.set(directory, (found = { names: new Set(), patterns: [] }));
+        return found;
+      };
+      for (const path of targets.reads) entry(dirname(resolve(path))).names.add(basename(path));
+      for (const { spec, parentPath } of targets.specs) {
+        // The file source's own rule (fileSource above): the spec joined to the directory of its parent path.
+        const path = resolve(dirname(parentPath), spec);
+        if (hasGlob(spec)) entry(dirname(path)).patterns.push(globToRegExp(basename(path)));
+        else entry(dirname(path)).names.add(basename(path));
+      }
+      const watchers: FSWatcher[] = [];
+      for (const [directory, { names, patterns }] of interest) {
+        try {
+          const watcher = watch(directory, { persistent: false }, (_event, filename) => {
+            const name = filename === null ? undefined : String(filename);
+            if (name === undefined || names.has(name) || patterns.some((pattern) => pattern.test(name))) notify(NoticeKind.Changed);
+          });
+          watcher.on("error", () => watcher.close());
+          watchers.push(watcher);
+        } catch {
+          // Nothing to watch here (a missing directory): the watch looks every check seconds anyway.
+        }
+      }
+      return {
+        close() {
+          for (const watcher of watchers) watcher.close();
+        },
+      };
+    },
+  };
+};

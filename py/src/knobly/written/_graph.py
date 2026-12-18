@@ -1,6 +1,6 @@
 """The document graph's state (round 12 slices.md 2.7, 2.8): the files, the overrides and the read ledger.
 Everything else (copies, edges, variables, resolutions, diagnostics) is derived from them by ``_bind.bind``, cached
-per graph version; every edit, ``set_override`` and read bumps the version, and everything holds with the cache empty.
+per graph revision; every edit, ``set_override`` and read bumps the revision, and everything holds with the cache empty.
 Also the one check of an override (spec 6.3), used by ``load`` and ``set_override`` alike, and the graph's one
 diagnostics list. Private; a port of ts/src/written/graph.ts."""
 
@@ -13,7 +13,8 @@ from knobly._api.errors import BadTextError
 from knobly._api.shared import ConfigText
 from knobly._report import LocatedDiagnostic
 from knobly._text import require_text
-from knobly.written import _bind, _document, _names
+from knobly.written import _answers, _bind, _document, _names
+from knobly.written._answers import Answer
 from knobly.written._model import Document, DocumentGraph, OverrideVariable
 
 if TYPE_CHECKING:
@@ -37,13 +38,41 @@ def init(
     graph._override_variables = {}
     graph._resolutions = {}
     graph._failed = {}
-    graph._version = 0
+    graph._revision = 0
     graph._cache = None
-    for name, text in overrides.items():
-        values = check_override(name, text, member="load", parameter=f'overrides["{name}"]')
+    graph._answers = None
+    graph._fingerprint = None
+    for name, text, values in check_overrides(overrides, member="load"):
         graph._override_values[name] = values
         graph._override_texts[name] = text
         graph._override_variables[name] = OverrideVariable(name, graph)
+
+
+def check_overrides(
+    overrides: Mapping[str, ConfigText], *, member: str
+) -> list[tuple[str, ConfigText, _bind.OverrideValues]]:
+    """Check every override a load or a watch takes, in the order given (spec 6.2), with ``check_override``: the first
+    refusal raises. Returns each name with its text and values, in order."""
+    return [
+        (name, text, check_override(name, text, member=member, parameter=f'overrides["{name}"]'))
+        for name, text in overrides.items()
+    ]
+
+
+def loaded(graph: DocumentGraph, answers: tuple[Answer, ...]) -> None:
+    """Its load ended: keep the answers it got (what a watch looks at again, and the version they give, hashed when
+    first asked for: spec 6.11). Called once, by the load."""
+    graph._answers = answers
+
+
+def version(graph: DocumentGraph) -> str:
+    """The graph's version: the fingerprint of its load's answers, computed on first use and kept. Two threads that
+    ask at once compute the same text. Raises RuntimeError before its load ends."""
+    if graph._fingerprint is None:
+        if graph._answers is None:
+            raise RuntimeError("the graph has no version until its load ends")
+        graph._fingerprint = _answers.version_of(graph._answers)
+    return graph._fingerprint
 
 
 def check_override(name: object, text: object, *, member: str, parameter: str) -> _bind.OverrideValues:
@@ -77,19 +106,19 @@ class _Ledger:
 def binding(graph: DocumentGraph) -> _bind.Binding:
     """The current derivation, made again after any change."""
     cache = graph._cache
-    if cache is not None and cache[0] == graph._version:
+    if cache is not None and cache[0] == graph._revision:
         return cache[1]
     overrides = {
         name: _bind.OverrideInput(graph._override_variables[name], graph._override_values[name])
         for name in graph._override_texts
     }
     made = _bind.bind(graph.root, graph._extensions, overrides, _Ledger(graph))
-    graph._cache = (graph._version, made)
+    graph._cache = (graph._revision, made)
     return made
 
 
 def changed(graph: DocumentGraph) -> None:
-    graph._version += 1
+    graph._revision += 1
 
 
 def syntax_diagnostics(graph: DocumentGraph) -> list[LocatedDiagnostic]:

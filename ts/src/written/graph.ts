@@ -1,7 +1,8 @@
 /**
  * The document graph (spec 6.3): the files one load read, the overrides, the read ledger, and the document source
  * it reads through. Everything else (copies, edges, variables, resolutions, diagnostics) is derived from them by
- * `bind`, cached per graph version; every edit, `setOverride` and read bumps the version. Package-internal: programs
+ * `bind`, cached per graph revision; every edit, `setOverride` and read bumps the revision. Its public `version` is
+ * another thing: the fingerprint of the answers its load got (spec 6.11), fixed at load. Package-internal: programs
  * see `DocumentGraph` (gen/api/written.ts).
  */
 
@@ -10,7 +11,9 @@ import { typeNameOf } from "../text.js";
 import { bind, type BindingWithNeeds, type OverrideInput, type OverrideValues, type ReadLedger } from "./bind.js";
 import { Document, type DocumentHost } from "./document.js";
 import { expansionOf } from "./expansion.js";
-import { checkOverride, checkOverrideName } from "./override.js";
+import type { Answer } from "./answers.js";
+import { versionOf } from "./answers.js";
+import { checkOverride, checkOverrideName, checkOverrides } from "./override.js";
 import { readUnread } from "./read.js";
 import { OverrideVariable } from "./statements.js";
 import { LostUpdateError, SaveError } from "../gen/api/errors.js";
@@ -29,10 +32,13 @@ export class DocumentGraph implements api.DocumentGraph, DocumentHost, ReadLedge
   private readonly resolutions = new Map<string, readonly string[] | Error>();
   /** Per path whose read rejected: the rejection (a read document is in `documents`). */
   private readonly failedReads = new Map<string, Error>();
-  private version = 0;
+  private revision = 0;
   private cache:
-    | { readonly version: number; readonly binding: BindingWithNeeds; diagnostics?: readonly LocatedDiagnostic[]; expansion?: Expansion }
+    | { readonly revision: number; readonly binding: BindingWithNeeds; diagnostics?: readonly LocatedDiagnostic[]; expansion?: Expansion }
     | undefined;
+  private loadAnswers: readonly Answer[] = [];
+  private loadVersion: string | undefined;
+  private hasLoaded = false;
   private rootDocument: Document | undefined;
 
   /**
@@ -46,10 +52,24 @@ export class DocumentGraph implements api.DocumentGraph, DocumentHost, ReadLedge
     overrides: Readonly<Record<string, unknown>>,
   ) {
     this.extensionNames = new Set(extensions.keys());
-    for (const [name, text] of Object.entries(overrides)) {
-      const values = checkOverride(name, text, { member: "load", textParameter: `overrides[${JSON.stringify(name)}]` });
-      this.putOverride(name, text as ConfigText, values);
-    }
+    for (const [name, text, values] of checkOverrides(overrides, "load")) this.putOverride(name, text, values);
+  }
+
+  /** The answers its load got, in the order it asked (spec 6.11): what a watch looks at again. */
+  get answers(): readonly Answer[] {
+    return this.loadAnswers;
+  }
+
+  get version(): string {
+    if (!this.hasLoaded) throw new Error("the graph has no version until its load ends");
+    this.loadVersion ??= versionOf(this.loadAnswers); // hashed when first asked for, then kept
+    return this.loadVersion;
+  }
+
+  /** Its load ended: keep the answers it got, which fix its version. Called once, by the load. */
+  loaded(answers: readonly Answer[]): void {
+    this.loadAnswers = answers;
+    this.hasLoaded = true;
   }
 
   get root(): Document {
@@ -152,13 +172,13 @@ export class DocumentGraph implements api.DocumentGraph, DocumentHost, ReadLedge
   // --- DocumentHost ---
 
   binding(): BindingWithNeeds {
-    if (this.cache?.version !== this.version) {
+    if (this.cache?.revision !== this.revision) {
       const overrides = new Map<string, OverrideInput>();
       for (const [name, values] of this.overrideValues) {
         const variable = this.overrideVariables.get(name);
         if (variable !== undefined) overrides.set(name, { variable, ...values });
       }
-      this.cache = { version: this.version, binding: bind({ root: this.root, extensions: this.extensions, overrides, reads: this }) };
+      this.cache = { revision: this.revision, binding: bind({ root: this.root, extensions: this.extensions, overrides, reads: this }) };
     }
     return this.cache.binding;
   }
@@ -168,7 +188,7 @@ export class DocumentGraph implements api.DocumentGraph, DocumentHost, ReadLedge
   }
 
   changed(): void {
-    this.version++;
+    this.revision++;
   }
 
   // --- ReadLedger, and what the read loop records ---

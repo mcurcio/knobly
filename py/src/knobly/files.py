@@ -1,5 +1,6 @@
-"""``knobly.files``: a document source and a writer over the filesystem, the I/O edges the core leaves out,
-as TypeScript's ``knobly/node`` entry (``fileSource``, ``fileWriter``)."""
+"""``knobly.files``: a document source, a writer and change notices over the filesystem, the I/O edges the core leaves
+out, as TypeScript's ``knobly/node`` entry (``fileSource``, ``fileWriter``, ``fileNotices``). ``file_notices`` needs
+the optional extra ``knobly[watch]`` (``watchdog``)."""
 
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ import tempfile
 from collections.abc import Sequence
 
 from knobly import _docs
-from knobly._api.io import DocumentSource, DocumentWriter, FileWrite, LoadContext
+from knobly._api.io import ChangeNotices, DocumentSource, DocumentWriter, FileWrite, LoadContext
 from knobly._glob import glob_pattern, has_glob
 from knobly._source import check_lost_updates
 
@@ -23,7 +24,7 @@ class _FileSource:
     __slots__ = ()
 
     def resolve(self, spec: str, context: LoadContext, /) -> tuple[str, ...]:
-        path = os.path.normpath(os.path.join(os.path.dirname(context.parent_path), spec))
+        path = spec_path(spec, context.parent_path)
         if not has_glob(path):
             return (path,) if _is_file(path) else ()
         directory, name = os.path.split(path)
@@ -42,6 +43,12 @@ class _FileSource:
         # newline="" keeps "\r\n" as written: positions count every character of the file.
         with open(resolved_path, encoding="utf-8", newline="") as file:
             return file.read()
+
+
+def spec_path(spec: str, parent_path: str) -> str:
+    """The path a spec names for the file source: joined to the directory of its parent path, normalized. The
+    one rule the source resolves by and the notices watch by."""
+    return os.path.normpath(os.path.join(os.path.dirname(parent_path), spec))
 
 
 def file_writer() -> DocumentWriter:
@@ -93,6 +100,17 @@ def _is_file(path: str) -> bool:
         return False
 
 
-__all__ = ["file_source", "file_writer"]
+def file_notices() -> ChangeNotices:
+    try:
+        from knobly._file_notices import FileNotices
+    except ImportError as error:
+        raise ImportError(
+            "knobly.files.file_notices() needs watchdog, the optional extra knobly[watch]: pip install 'knobly[watch]'",
+            name="watchdog",
+        ) from error
+    return FileNotices()
+
+
+__all__ = ["file_notices", "file_source", "file_writer"]
 
 _docs.document(__name__)

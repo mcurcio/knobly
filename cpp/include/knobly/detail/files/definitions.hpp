@@ -3,7 +3,8 @@
 // template). A document source and a writer over the local filesystem (spec 4.2, 4.3), ports of
 // py/src/knobly/files.py and ts/src/node.ts. Paths resolve through detail::io (the one POSIX join and glob rule,
 // shared with memory_source); the filesystem is reached through <cstdio> and <filesystem> only. Failures are read
-// from error codes and raised through detail::raise (frozen-m2.md 3.3 rule 7: no throw or try here).
+// from error codes and raised through detail::raise (frozen-m2.md 3.3 rule 7: no throw or try here). The change
+// notices (file_notices) are in notices.hpp: Linux inotify through its system headers.
 #ifndef KNOBLY_DETAIL_FILES_DEFINITIONS_HPP
 #define KNOBLY_DETAIL_FILES_DEFINITIONS_HPP
 
@@ -20,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include <knobly/detail/files/notices.hpp>
 #include <knobly/detail/io/lost_updates.hpp>
 #include <knobly/detail/io/paths.hpp>
 #include <knobly/detail/raise.hpp>
@@ -224,6 +226,10 @@ KNOBLY_API std::shared_ptr<::knobly::document_source> file_source() {
 
 KNOBLY_API std::shared_ptr<::knobly::document_writer> file_writer() {
     return std::make_shared<::knobly::detail::files::file_writer>();
+}
+
+KNOBLY_API std::shared_ptr<::knobly::change_notices> file_notices() {
+    return std::make_shared<::knobly::detail::files::file_notices>();
 }
 
 }  // namespace files

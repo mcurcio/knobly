@@ -1087,3 +1087,165 @@
   hand-built object claiming `warning` for an E code is recorded as an error. A code that is neither knobly's nor a
   program code (`W9999`) is E3006, so nothing thrown is ever kept as a warning (spec 2.4, 5). Python's
   `severity_of` now reads a `str` code by its text, as TypeScript's `severityOf` does.
+
+## 2026-12-18, the watch's tracer slice (kno-tug.1), spec and TypeScript
+
+Readings of the build spec (knobly-watch build-spec.md), each chosen as the closest to the approved page; revisable.
+
+- **E1, renamed.** The notice targets' `resolutions` are `specs` (each a `watched spec`: a path spec and its parent
+  path), since the glossary already names that thing a path spec.
+- **E2, shape.** The callback form is its own spec name, `watch each`, with parameters (root, on event, options?):
+  options come last because they are optional. TypeScript `watchEach`, Python `watch_each`, C++ `watch_each`, Rust
+  `watch_each`. Its handle's join is TypeScript `done` (a promise), Python `join(timeout=None)`, C++ `wait()`, Rust
+  `join()` (spec/contract.md 6).
+- **E3, mechanism.** The abort signal is a native named type (`abort signal`; TypeScript's `AbortSignal`); a
+  binding without one omits it and the members typed by it. The codegen needed a new per-language fact, `unbuilt`,
+  so the watch is in the one schema while Python and C++ have not built it: their generated code leaves it out and
+  the docs tables say "not yet built" (spec/codegen.md 10). Remove a binding's list when it builds the watch.
+- **E4, narrowed.** TypeScript's `fileNotices()` sends only `changed`: Node's `fs.watch` cannot tell that a write
+  finished, so the two-looks rule carries the torn save (spec 4.4).
+- **E5, placed.** The shared version cases cannot go in a conformance corpus without failing every binding that has
+  not built `version` (the driver dumps every load), so they are a fixture each binding's tests read:
+  `conformance/watch/version.json`, hand-derived from spec 6.11's encoding by a script independent of the bindings
+  (spec 9).
+- **E6, wording.** The processor's schema doc no longer says `load` is its only operation (it has `watch` and
+  `watch each`); the change shows in every binding's generated doc comment.
+
+### Python slice (kno-tug.2)
+
+Readings made building the Python watch; each revisable.
+
+- **P1, placed.** The brief put Python's `unbuilt` list in `spec/schema/api.json`; it is the emitter's
+  `WATCH_UNBUILT` in `tools/api/emit_py.py` (E3: a per-language fact, never in the schema). Removed there; the
+  generated tables now show Python's names.
+- **P2, iteration.** `Watch` is a class, not a generator, so `check()` and `close()` work from any thread while
+  another blocks in a step; `iter(watch)` returns a generator over it whose `finally` closes the watch, so `break`,
+  a raise out of the loop or a dropped iterator closes it, as spec 6.11 asks. A side effect: `next(watch)` does not
+  work (a `Watch` is iterable, not an iterator); a program writes `next(iter(watch))` or keeps `iter(watch)`.
+  Closing on a dropped iterator is prompt in CPython (reference counting) and later on other interpreters.
+- **P3, join's timeout.** The schema's `join` has no parameters; Python adds `timeout=None` (contract 6 named it)
+  and, when the watcher has not ended within it, raises `TimeoutError`, as `concurrent.futures.Future.result`
+  does (a `Watcher` has no `is_alive`, so `Thread.join`'s silent return would leave the program unable to tell).
+  `join()` from inside the listener raises `RuntimeError` instead of waiting for itself. The generated docstring
+  stays the schema's (test_api_names refuses a hand-written one), so the timeout is documented in py/README.md and
+  contract 6 only; the schema doc could name it.
+- **P4, check seconds.** The generated signature is `check_seconds: float | None = None`; the binding writes
+  `check_seconds=0.5` (contract 6) and takes `None` as the default too. `bool` is refused (a misuse error) though
+  it is an `int`.
+- **P5, notices.** `file_notices()` treats a move as of interest by either name: renamed into place (its
+  destination, spec 4.4) or away from a name of interest (which is a delete of that name; C++'s `IN_MOVED_FROM` is
+  `finished` too). watchdog's `events_lost` (the platform's queue overflowed) notifies `changed` whatever the name.
+  Opened, closed-without-writing and metadata events are ignored. A missing directory is not watched; any other
+  failure to start raises from `start`, which the watch ignores (spec 4.4).
+- **P6, pin.** The extra pins `watchdog==7.1.1` exactly, as the repo pins `antlr4-python3-runtime`. A stated cost:
+  a program that pins another watchdog cannot install `knobly[watch]` beside it; a range (`>=7,<8`) would be the
+  usual library form. The dev group takes `knobly[watch]` so the real-file tests run in CI.
+- **P7, a watcher's thread** is a daemon (as watchdog's observer threads are), so a watcher never closed does not
+  keep the program alive at exit.
+## 2026-12-18, the watch's C++ slice (kno-tug.3)
+
+### C++ slice
+
+Readings and findings of the C++ binding of the watch; each revisable, none the owner's.
+
+- **C1, placed.** The brief said to remove C++ from the `unbuilt` list "in spec/schema/api.json"; the list is the
+  emitter's (`WATCH_UNBUILT` in tools/api/emit_cpp.py, as spec/codegen.md 10 says), and was removed there.
+- **C2, emitter.** contract 6 and the C++ `trait_forms` promised `std::optional<watch_event> next()`, `wait()` and a
+  `std::chrono` check seconds, but the emitter (written while C++ had not built the watch) still rendered an `io`
+  iterate as `begin()`/`end()`, `join` as `join()`, and check seconds as `std::optional<double>`. It now renders them
+  as promised. The duration rule is keyed on the name: an options field whose spec name ends in "seconds" and whose
+  type is `number` is `std::chrono::duration<double>` (a stated cost: a name rule; a schema type for a duration would
+  be the stronger home, if a second binding wants one).
+- **C3, lone surrogate.** C++ text is bytes, and a lone surrogate is its WTF-8 form (spec 2.1). The version's
+  encoding writes each such three-byte form (ED A0 80 to ED BF BF) as U+FFFD, so the shared case `lone-surrogate`
+  gives the same hex. Any other ill-formed byte is hashed as it is: no other binding can hold one.
+- **C4, cost.** `unreadable_event::error()` returns the `read_error` by value, so the source's failure nested in the
+  raised one (`std::rethrow_if_nested`) is not on the event. `load` still raises the original, cause and all.
+- **C5, added.** `watcher::wait()` called from inside its own listener would wait for itself: it raises
+  `misuse_error`. The spec is silent; close and the destructor from there only ask, as 6.11 says.
+- **C6, reading.** A load that fails with anything but a `read_error` (a `std::bad_alloc`, a source throwing a
+  non-`std::exception`) is not an event: `next()` raises it, and `watch_each`'s `wait()` rethrows it. 6.11 says a
+  running watch never fails; this is the case it does not cover, as the TypeScript iteration rejects.
+- **C7, choices.** Two threads in `next()` of one watch take turns (one lock); a `check seconds` above 10^6 s is
+  waited in 10^6 s pieces (a longer wait would overflow `steady_clock`), which only adds a look. The inotify reader
+  sends nothing for `IN_Q_OVERFLOW` or for a watched directory that is removed: the clock covers both. The CMake
+  target now links `Threads::Threads`.
+- **C8, not built here.** The guide page "Watching files" and its samples (build spec, Docs) exist in no binding
+  yet; a C++ sample waits for that page.
+## 2026-12-18, the watch's Rust slice (kno-tug.4)
+
+Readings of spec 4.4, 6.11 and contract 6 for the Rust binding, each the closest to the approved page; revisable.
+
+- **R1, cost.** notify's patch releases raise its minimum Rust: 8.2.0 needs 1.77, 8.2.1 needs 1.85, 8.2.2 needs 1.88,
+  9.0 needs 1.91. The crate asks for `notify = "8.2.0"` (a caret, not an exact pin) and `Cargo.lock` holds 8.2.0 and
+  notify-types 2.0.0 (resolved with `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback`), so this repo builds on
+  1.83; a program on Rust below 1.85 that resolves afresh must use Cargo's MSRV-aware fallback or `cargo update -p
+  notify --precise 8.2.0` (rust/README.md says so). CI now lints and tests `--features watch`, also on the MSRV.
+- **R2, shape.** The port's failures are Rust values: `ChangeNotices::start` returns `Result<Box<dyn NoticeHandle>,
+  PortError>` (an `Err` is the start that fails, never reported), `NoticeHandle::close` takes `Box<Self>` (runs once),
+  and `Notify` is `Arc<dyn Fn(NoticeKind) + Send + Sync>`. A panicking source or notices adapter is not caught, as a
+  panicking extension is not (rust/README.md); in `watch_each` it ends the watcher with `WatchError::Panicked`, as a
+  listener's panic does. Spec 6.11's "once running, a watch never fails" holds for every `Err` answer.
+- **R3, reading.** Dropping a `Watcher` closes the watch and, outside the listener, waits for knobly's thread (the
+  listener's panic, if any, is then dropped unseen); inside the listener it only closes. `join` from inside the
+  listener is a misuse error. `WatchOptions` is a builder with private fields; `check_seconds` is a `Duration`, and
+  "a finite number above 0" becomes "not zero". `WatchEvent` has `kind()`, the generated `WatchEventKind`.
+- **R4, narrowed.** The Rust graph is read-only (no edits, `set override`, `read ()` or `save`: kno-6ae), so "version
+  fixed at load" and "a set override is not carried" are true by construction; the tests check that each load takes
+  the watch's own overrides. The shared `loads` cases are checked by each loaded graph's `version()` (the recorded
+  answers are internal, and the layer check keeps the include extension out of the crate's own tests); the crate's
+  unit test hashes every answer list of the fixture, the loads' included.
+## 2026-12-18, the watch: review fixes (PR #27)
+
+### Review fixes
+
+Readings and findings of the review fixes on the watch; each revisable, none the owner's.
+
+- **F1, finished narrowed (spec 4.4, departs from the build spec).** The build spec and the first spec text listed
+  "created or deleted" (and C++/Python a rename away) among the notices that say a write finished. A reviewer's probe
+  showed the cost: a vim-style save (old file renamed aside, new one written) gave LOADED, UNREADABLE, LOADED, and a
+  delete-then-write handed over an empty file. The owner's Q2 answer is "a notice that says a write finished loads at
+  once"; a create, a delete or a rename away does not say that, so it is now `changed` in every binding: only a close
+  after writing and a rename into a watched name are `finished` (inotify `IN_CLOSE_WRITE`, `IN_MOVED_TO`; notify
+  `Access(Close(Write))`, `Modify(Name(To))`, the destination of `Name(Both)`; watchdog `FileClosedEvent`, and
+  `FileMovedEvent` by its destination). C++ now asks inotify for `IN_CREATE`, `IN_DELETE`, `IN_MOVED_FROM` as
+  `changed` and notifies `changed` on `IN_Q_OVERFLOW`; Rust notifies `changed` on a rescan (notify's overflow), as
+  Python already did on `events_lost`. A stated cost: on macOS, FSEvents reports a rename as `Name(Any)` (no
+  direction), so a save by rename there is `changed` and waits for two looks; the same holds for a file created and
+  closed in one inotify read in C++ (one batch, the strongest kind: `finished`), which is correct, as the close ends
+  it. The build spec (frozen) still lists the old mapping: it is superseded by spec 4.4.
+- **F2, 6.11 step 3 corrected.** "A save caught half done is handed over only if its writer pauses longer than check
+  seconds" holds on the clock path only. With notices, two `changed` notices can bring two agreeing looks within
+  moments, and a `finished` notice from any watched file loads the whole set (a multi-file save can show its first
+  file first). The spec and the guide page now say so as a stated cost; no mechanism was added.
+- **F3, long check seconds.** Python waits in pieces of at most `threading.TIMEOUT_MAX` (a larger wait raised
+  OverflowError); TypeScript re-arms its timer in pieces of at most 2^31-1 ms (Node fires a longer one at once). C++
+  already capped each wait at 10^6 s (C7); Rust's `Condvar::wait_timeout` takes any `Duration`.
+- **F4, TypeScript `done`.** The watcher attaches a no-op catch to `done`, so a listener's error nobody awaits is no
+  unhandled rejection; a program that awaits `done` still gets the rejection. `processor.watch` copies `overrides`
+  (`{ ...overrides }`), as the other bindings do.
+- **F5, Python notices leak (the suspicion, real).** watchdog's `Observer.start` starts its emitters one at a time; when
+  one fails (a directory gone between the check and the start, a watch limit), those already started kept running,
+  and the watch restarts notices after every load. A probe leaked 34 threads in six failed starts. `start` now stops
+  the observer (which stops and joins its emitters) before it re-raises.
+- **F6, C++ watcher thread id (no red test).** The watcher's thread id now lives in `watcher_state` under its mutex,
+  set by the thread before the listener runs; `wait()` and the node's destructor read only that. Reading the moved-in
+  `std::thread` from the listener was already ordered in every program that synchronizes the hand-over of the
+  handle (the destructor by the view count's acq_rel), so no test can show the race without a racy test; the TSan
+  build of tests/unit/watch.cpp is clean.
+- **F7, notify pinned.** `notify = "=8.2.0"` and `notify-types = "=2.0.0"` (both optional, in the feature): pinning
+  notify alone was not enough, since notify 8.2.0 asks for `notify-types = "2.0.0"`, a caret that resolves 2.3.1 (Rust
+  1.91). A probe crate with a fresh resolution under Rust 1.83 now builds. Cost: no newer notify beside the crate.
+- **F8, version on first use.** Every binding hashes the version when it is first read and keeps it; a plain load
+  hashes nothing. TypeScript and Python keep the answers (shared strings). Rust's read answers hold the text as an
+  `Arc<str>` shared with the document's saved text (one copy fewer than before the watch). C++ shares the answers
+  between the load's result and the graph (`shared_ptr`), and drops the graph's reference once the version is hashed;
+  a stated cost: a C++ graph whose version is never read keeps a second copy of each text it read for its life
+  (sharing the text with the document would need the document's own text type changed).
+- **F9, pre-existing, not changed.** With GCC at `-O1` and fortify (the TSan build), `notices.hpp`'s
+  `static_cast<void>(::write(...))` in `inotify_handle::close` trips `-Werror=unused-result`; the default build is
+  clean. Left as it was (not a finding of this review).
+
+- **F10, Rust version hashed at load again.** The lazy `OnceLock` (P2-5) gave `GraphData` interior mutability, so
+  clippy's `mutable_key_type` failed on every `HashMap<Directive, _>` (the conformance adapter's, and any program's).
+  The version is hashed at load in Rust; the texts stay shared (`Arc<str>`), so P2-5's memory fix holds.

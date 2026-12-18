@@ -245,6 +245,11 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
       - run: cargo "+$RUST_MSRV" test --locked
+      # The optional feature `watch` (knobly::files::file_notices, the notify crate): lint and test it too, on the
+      # minimum Rust as well, since notify's newer releases need a newer one.
+      - run: cargo clippy --all-targets --features watch --locked -- -D warnings
+      - run: cargo test --features watch --locked
+      - run: cargo "+$RUST_MSRV" test --features watch --locked
       - run: cargo fmt --check --manifest-path conformance/Cargo.toml
       - run: cargo clippy --all-targets --locked --manifest-path conformance/Cargo.toml -- -D warnings
       - run: cargo build --release --locked --manifest-path conformance/Cargo.toml

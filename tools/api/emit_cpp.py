@@ -107,7 +107,7 @@ LANGUAGE = Language(
     },
     argument_type_message="{member}(): argument '{parameter}' must be a live object, not {got}",
     modules={"files": "files", "include": "extensions"},  # no fetch adapter (spec 4.3: MAY)
-    omit=lambda name, nature: name == "walk control",
+    omit=lambda name, nature: name in ("walk control", "abort signal"),  # close from another thread ends a watch
     omitted_as=lambda name, nature: "the walk's descend predicate" if name == "walk control" else "none",
     trait_names=lambda model: [
         (model.package, "sequence", "the list type form"),
@@ -122,11 +122,12 @@ LANGUAGE = Language(
     kinds_in_package=True,  # one kinds.hpp, which the generated parser includes (::knobly::token_kind)
     trait_forms={
         "people form": "`to_string(x)`, a free function (`<knobly/format.hpp>` adds `std::format` and `<<`)",
-        "iterate": "`begin()` and `end()`: a range",
+        "iterate": "`begin()` and `end()`: a range; with `io`, `next()`, an empty `std::optional` once it has ended",
         "count": "`size()`",
         "index": "`at(i)`, `index_out_of_range` out of range",
         "walk": "`walk(descend)`, a `walk_view` range; `descend(item)` says whether to enter its block",
         "collect": "`collect(read)`, returning `std::optional`",
+        "join": "`wait()`, rethrowing the listener's exception",
         "io": "a plain call",
         "passed: keyword": "positional",
         "passed: option": "an options aggregate (`load(path, {.overrides = ...})`)",
@@ -453,6 +454,16 @@ def hand_member(model: Model, c: Concept, m: Member, ctx: Ctx, out: Out, cls: st
         if not template:
             out.hand.append(Hand(result, params, call, cls))
 
+    if m.trait == "iterate" and m.io:
+        # A range whose each step does input and output (a watch) is pulled: next() blocks, and is empty once it ends.
+        result = f"std::optional<{value_type(m.type.item, ctx)}>"
+        lines.append(f"{api}{result} next() const;")
+        use(result, [], "self.next()")
+        return lines
+    if m.trait == "join":
+        lines.append(f"{api}void wait() const;")  # join's spelling (trait_forms): std::thread's join is no rethrow
+        use("void", [], "self.wait()")
+        return lines
     if m.trait == "iterate":
         it = f"{value_type(m.type, ctx)}::iterator"
         for end in ("begin", "end"):
@@ -681,6 +692,11 @@ def port_class(model: Model, c: Concept) -> List[str]:
     return [*doc(c.doc), f"class {name} {{", *body, "};"]
 
 
+# A number of seconds (an options field named "... seconds") is a std::chrono duration: any duration converts to it
+# (std::chrono::milliseconds(200)), and the name keeps the spec's.
+SECONDS = "std::chrono::duration<double>"
+
+
 def options_struct(model: Model, c: Concept) -> List[str]:
     """An options record: an aggregate, so a call names what it sets (``{.source = ...}``); an optional field starts
     empty."""
@@ -692,6 +708,8 @@ def options_struct(model: Model, c: Concept) -> List[str]:
         vt = value_type(t, ctx)
         has_empty = t.form in ("list", "map") or vt.startswith(("std::function<", "std::shared_ptr<", "std::optional<")) or (
             concept_of(model, t) is not None and model.concept[t.name].nature == "callback")
+        if t.form == "name" and t.name == "number" and m.name.endswith(" seconds"):
+            vt = SECONDS  # a number of seconds is a duration
         if m.optional and not has_empty:
             vt = f"std::optional<{vt}>"
         body.append(f"{vt} {member_name(c, m)}{' = {}' if m.optional else ''};")
@@ -1057,7 +1075,7 @@ def matcher(model: Model, c: Constant) -> List[str]:
 
 # --- headers ---------------------------------------------------------------------------------------------------------
 
-STD = ["<concepts>", "<cstddef>", "<cstdint>", "<functional>", "<memory>", "<optional>", "<string>", "<string_view>",
+STD = ["<chrono>", "<concepts>", "<cstddef>", "<cstdint>", "<functional>", "<memory>", "<optional>", "<string>", "<string_view>",
        "<type_traits>", "<utility>", "<variant>"]
 SUPPORT = ["config", "sequence", "ordered_map", "view", "block", "walk_view"]
 

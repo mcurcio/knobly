@@ -9,9 +9,9 @@ with every sample in TypeScript, Python and C++, is [https://mcurcio.github.io/k
 | Header | Namespace | What it holds |
 |---|---|---|
 | `<knobly/syntax.hpp>` | `knobly::syntax` | `parse`, the lossless syntax tree |
-| `<knobly/written.hpp>` | `knobly::written` | the low level: `processor`, `load`, the document graph you edit and `save` back |
+| `<knobly/written.hpp>` | `knobly::written` | the low level: `processor`, `load`, the document graph you edit and `save` back, and `watch` |
 | `<knobly/rendered.hpp>` | `knobly::rendered` | `render(graph)`: the tree after variables, snippets and includes |
-| `<knobly/files.hpp>` | `knobly::files` | `file_source()`, `file_writer()`: files on disk |
+| `<knobly/files.hpp>` | `knobly::files` | `file_source()`, `file_writer()`, `file_notices()`: files on disk |
 | `<knobly/extensions.hpp>` | `knobly::extensions` | `include()`: the include extension |
 
 ```cpp
@@ -87,7 +87,38 @@ and program bugs derive `std::logic_error` (`detached_error`, `argument_type_err
 one cut short by `std::bad_alloc` may leave its graph part edited and unfit for further use, so drop that graph. `parse` never throws (but `std::bad_alloc`).
 
 **Threads.** Copying a handle or destroying one on another thread is safe (the count is atomic); nothing else is,
-not even reading one graph from two threads through `const`.
+not even reading one graph from two threads through `const`, except a watch's `check()` and `close()` (below).
+
+**The watch.** `processor.watch(path, {.overrides, .check_seconds, .notices})` loads the root file and loads it again
+whenever what the load read changes (spec 6.11). `next()` blocks and returns the next `watch_event`, or an empty
+`std::optional` once the watch is closed: the first is the first load, then one each time the state differs from the
+last event sent. An event is a `loaded_event` (`graph()`, whose `version()` differs from the last one sent) or an
+`unreadable_event` (`error()`, the `read_error` for the root); more kinds may be added, so handle a kind you do not
+know (an exhaustive `visit` breaks when one is added). Nothing is read until the first `next()`. The watch looks at
+what the last load read every `check_seconds` (a `std::chrono` duration, default 0.5 s), and at once on `check()` or
+a notice from `.notices` (for files, `knobly::files::file_notices()`: Linux inotify, none elsewhere; a write closed
+or a rename into a watched name says the write finished, a create, delete or rename away only that something
+changed); a change loads at once after `check()` or a notice that a write finished, otherwise when two looks in a row
+agree, so a save caught half written is not handed over. `check()` and `close()` are safe from any thread, also while another waits in
+`next()`; `close()` ends a waiting `next()` at once, and no event comes after it. The last handle's destructor closes
+the watch. **Precondition:** do not destroy the handle another thread is calling `next()` on (as with
+`std::thread`): close it, and destroy it after that thread has returned. Every loaded graph has a `version()`: the
+SHA-256, in hex, of what its load read, fixed at load.
+
+```cpp
+const vw::watch watch = config.watch("main.conf", {.notices = vl::files::file_notices()});
+while (const std::optional<vw::watch_event> event = watch.next()) {  // watch.close() on another thread ends it
+    if (const auto loaded = event->as<vw::loaded_event>()) apply(loaded->graph());
+}
+```
+
+`processor.watch_each(path, on_event, options)` runs that loop on one thread of knobly's and calls `on_event` with
+each event, one at a time; it returns a `watcher` with `check()`, `close()` and `wait()`, which blocks until the
+watcher ends and rethrows the exception `on_event` threw (an exception ends it). `close()` from inside `on_event`
+only asks: the call returns, then the watcher ends; destroying its last handle there never joins its own thread
+(`wait()` there is a `misuse_error`). The source and the notices are called on knobly's thread, so they must be safe
+to call from there: a `memory_source` is not while the program edits its map. A listener that holds a copy of its
+watcher keeps it running until `close()`.
 
 **Positions** count bytes of UTF-8 (`line` and `column` from 0; the people forms, `to_string` and
 `format_diagnostic`, count from 1). **Paths** are UTF-8 text with `/`: `file_source` resolves an include against
