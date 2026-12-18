@@ -39,7 +39,7 @@ fn main() -> Result<(), knobly::Error> {
     let config = Processor::new(file_source(), vec![include()]);
     let overrides = [("leds_host".to_string(), quote("10.0.0.9"))];
     let graph = config.load_with("../fixtures/rasl/split/main.conf", &overrides)?;
-    for d in graph.diagnostics() {
+    for d in &graph.diagnostics() {
         eprintln!("{}", format_diagnostic(d, Some(&graph))); // the line, a caret under the span, and the steps
     }
 

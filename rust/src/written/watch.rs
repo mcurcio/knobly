@@ -421,7 +421,9 @@ fn sent_of(event: &WatchEvent) -> Sent {
 /// answers differ (compared exactly, not by version); unreadable never twice in a row; loaded after unreadable always.
 fn changed(sent: &Sent, result: &Recorded) -> Option<WatchEvent> {
     match (sent, result) {
-        (Sent::Loaded(before), Recorded::Loaded(now)) if before.0.answers == now.0.answers => None,
+        (Sent::Loaded(before), Recorded::Loaded(now)) if before.0.answers() == now.0.answers() => {
+            None
+        }
         (Sent::Unreadable, Recorded::Unreadable(..)) => None,
         _ => Some(event_of(result)),
     }

@@ -551,7 +551,7 @@ impl<'p> Walk<'p> {
         TextRef {
             doc: Some(doc),
             parsed: &d.parsed,
-            resolved_path: d.path.clone(),
+            resolved_path: d.path.to_string(),
             override_name: String::new(),
         }
     }
@@ -573,7 +573,7 @@ impl<'p> Walk<'p> {
             text,
             scope: top,
             via: Vec::new(),
-            open: vec![OpenItem::File(self.core.documents[root].path.clone())],
+            open: vec![OpenItem::File(self.core.documents[root].path.to_string())],
             into: Vec::new(),
             nesting: 0,
         };
@@ -1326,7 +1326,7 @@ impl<'p> Walk<'p> {
         let spliced = self.scopes.len() - 1;
         for doc in files {
             let mut open = context.open.clone();
-            open.push(OpenItem::File(self.core.documents[doc].path.clone()));
+            open.push(OpenItem::File(self.core.documents[doc].path.to_string()));
             blocks.push(Opened {
                 block: self.core.documents[doc].parsed.syntax.root().clone(),
                 context: PlaceContext {

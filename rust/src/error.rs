@@ -4,6 +4,7 @@
 //! name and a colon: "misuse error: ...".
 
 use std::fmt;
+use std::sync::Arc;
 
 use crate::diagnostic::Diagnostic;
 use crate::shared::LocatedDiagnostic;
@@ -63,6 +64,70 @@ impl BadTextError {
     }
 }
 
+/// A file a save would write changed since it was read or last saved (spec 4.2): its current text differs from its
+/// saved text. Every writer refuses such a batch through [`crate::io::check_lost_updates`], and `save` passes it on
+/// unchanged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LostUpdateError {
+    pub(crate) paths: Vec<String>,
+}
+
+impl LostUpdateError {
+    /// The error from the conflicting files' resolved paths, in batch order.
+    pub fn new(paths: Vec<String>) -> Self {
+        LostUpdateError { paths }
+    }
+    /// Only the conflicting files, in batch order.
+    pub fn paths(&self) -> &[String] {
+        &self.paths
+    }
+}
+
+/// The writer failed (spec 2.8, 6.8): a lost update, passed on as the writer raised it, or any other failure of the
+/// writer, with the paths handed over and the writer's failure as its cause.
+#[derive(Clone, Debug)]
+pub enum SaveError {
+    /// A file changed since it was read or last saved; its paths are only the conflicting files.
+    LostUpdate(LostUpdateError),
+    /// Any other failure of the writer.
+    Failed {
+        /// The resolved paths handed to the writer, in batch order.
+        paths: Vec<String>,
+        /// What the writer failed with.
+        cause: Arc<dyn std::error::Error + Send + Sync>,
+    },
+}
+
+impl SaveError {
+    /// The paths: the conflicting files of a lost update, else every path handed over.
+    pub fn paths(&self) -> &[String] {
+        match self {
+            SaveError::LostUpdate(e) => e.paths(),
+            SaveError::Failed { paths, .. } => paths,
+        }
+    }
+}
+
+/// Equal when the variants are: a lost update by its paths; any other failure by its paths and the same cause (the
+/// same `Arc`, since a cause has no equality of its own).
+impl PartialEq for SaveError {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (SaveError::LostUpdate(a), SaveError::LostUpdate(b)) => a == b,
+            (
+                SaveError::Failed { paths, cause },
+                SaveError::Failed {
+                    paths: other_paths,
+                    cause: other_cause,
+                },
+            ) => paths == other_paths && Arc::ptr_eq(cause, other_cause),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for SaveError {}
+
 /// The expected outcomes: every error a call can return. Program bugs panic instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -73,15 +138,20 @@ pub enum Error {
     Read(ReadError),
     /// A bad text error.
     BadText(BadTextError),
+    /// A save error: the writer failed (a lost update among them).
+    Save(SaveError),
 }
 
 impl Error {
-    /// The error group's spec name: "diagnostic error", "read error", "bad text error".
+    /// The error group's spec name, the most specific one: "diagnostic error", "read error", "bad text error",
+    /// "save error", "lost update error".
     pub fn group(&self) -> &'static str {
         match self {
             Error::Diagnostic(_) => "diagnostic error",
             Error::Read(_) => "read error",
             Error::BadText(_) => "bad text error",
+            Error::Save(SaveError::LostUpdate(_)) => "lost update error",
+            Error::Save(SaveError::Failed { .. }) => "save error",
         }
     }
 }
@@ -111,12 +181,32 @@ impl fmt::Display for BadTextError {
     }
 }
 
+impl fmt::Display for LostUpdateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "lost update: changed since read: {}",
+            self.paths.join(", ")
+        )
+    }
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SaveError::LostUpdate(e) => e.fmt(f),
+            SaveError::Failed { cause, .. } => write!(f, "the writer rejected: {cause}"),
+        }
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Diagnostic(e) => e.fmt(f),
             Error::Read(e) => e.fmt(f),
             Error::BadText(e) => e.fmt(f),
+            Error::Save(e) => e.fmt(f),
         }
     }
 }
@@ -124,7 +214,25 @@ impl fmt::Display for Error {
 impl std::error::Error for DiagnosticError {}
 impl std::error::Error for ReadError {}
 impl std::error::Error for BadTextError {}
-impl std::error::Error for Error {}
+impl std::error::Error for LostUpdateError {}
+
+impl std::error::Error for SaveError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            SaveError::LostUpdate(_) => None,
+            SaveError::Failed { cause, .. } => Some(cause.as_ref()),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Save(e) => e.source(),
+            _ => None,
+        }
+    }
+}
 
 impl From<DiagnosticError> for Error {
     fn from(e: DiagnosticError) -> Self {
@@ -141,6 +249,16 @@ impl From<BadTextError> for Error {
         Error::BadText(e)
     }
 }
+impl From<SaveError> for Error {
+    fn from(e: SaveError) -> Self {
+        Error::Save(e)
+    }
+}
+impl From<LostUpdateError> for Error {
+    fn from(e: LostUpdateError) -> Self {
+        Error::Save(SaveError::LostUpdate(e))
+    }
+}
 
 /// A program bug (spec 2.8): a bad argument value a program could have checked. knobly panics with it as the payload
 /// (`std::panic::panic_any`), so a caller that catches the unwind tells the group apart by downcasting.
@@ -153,6 +271,36 @@ pub struct MisuseError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexOutOfRangeError {
     message: String,
+}
+
+/// A program bug (spec 2.8): any member but `kind` (and `is_detached`) of a handle an edit detached. The panic
+/// payload, as [`MisuseError`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetachedError {
+    message: String,
+}
+
+impl DetachedError {
+    /// What was detached.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl fmt::Display for DetachedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "detached error: {}", self.message)
+    }
+}
+
+impl std::error::Error for DetachedError {}
+
+/// Panics with a detached-handle program bug, for a statement, value, parameter or block.
+#[track_caller]
+pub(crate) fn detached(what: &str) -> ! {
+    std::panic::panic_any(DetachedError {
+        message: format!("this {what} was removed by an edit or its document's text was replaced"),
+    })
 }
 
 impl MisuseError {

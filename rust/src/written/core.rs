@@ -1,11 +1,13 @@
 //! The written layer's nodes: what each handle points at, by index into the graph's arenas. A port of the C++
-//! binding's written/core.hpp, entry.hpp and shape.hpp, and of the document builder of edits.hpp. Package-internal.
+//! binding's written/core.hpp, entry.hpp and shape.hpp; the document builder and the edits are in `edits.rs`.
+//! Package-internal.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::api::{DiagnosticCode, NodeKind, StatementKind, TokenKind, ValueKind, VariableKind};
 use crate::diagnostic::{describe, Diagnostic};
+use crate::error::detached;
 use crate::io::DocumentSource;
 use crate::position::{SourcePosition, SourceSpan};
 use crate::syntax::parse::{self as sp, Entry};
@@ -75,7 +77,6 @@ impl Parsed {
             None => "",
         }
     }
-    #[allow(dead_code)]
     pub fn start_of(&self, i: usize) -> usize {
         self.tokens.get(i).map_or(0, |t| t.start)
     }
@@ -252,6 +253,8 @@ pub(crate) fn statement_nodes(container: &Node) -> Vec<Node> {
 pub(crate) struct ShapeFault {
     pub code: DiagnosticCode,
     pub span: SourceSpan,
+    /// The message detail: the $name of a second set, the name of a second snippet, an unknown extension's @name.
+    pub detail: String,
 }
 
 /// What a directive or error node is, by its text alone.
@@ -291,6 +294,11 @@ pub(crate) fn shape_of_anatomy(text: &Parsed, a: &Anatomy, extensions: &BTreeSet
         fault: Some(ShapeFault {
             code,
             span: name.span,
+            detail: if code == DiagnosticCode::UnknownExtension {
+                text.text_at(a.name).to_string()
+            } else {
+                String::new()
+            },
         }),
         claims: None,
     };
@@ -348,7 +356,7 @@ pub(crate) fn shape_of_anatomy(text: &Parsed, a: &Anatomy, extensions: &BTreeSet
     }
 }
 
-fn shape_of(text: &Parsed, n: &Node, extensions: &BTreeSet<String>) -> Shape {
+pub(crate) fn shape_of(text: &Parsed, n: &Node, extensions: &BTreeSet<String>) -> Shape {
     if n.kind() != NodeKind::Directive {
         return Shape::default();
     }
@@ -356,7 +364,7 @@ fn shape_of(text: &Parsed, n: &Node, extensions: &BTreeSet<String>) -> Shape {
 }
 
 /// A snippet line's parameter tokens, in order.
-fn parameter_tokens(text: &Parsed, n: &Node) -> Vec<usize> {
+pub(crate) fn parameter_tokens(text: &Parsed, n: &Node) -> Vec<usize> {
     anatomy_of(text, n)
         .values
         .iter()
@@ -367,7 +375,7 @@ fn parameter_tokens(text: &Parsed, n: &Node) -> Vec<usize> {
 }
 
 /// The shapes of a block's nodes in order, with the one-per-block rules applied.
-fn block_shapes(
+pub(crate) fn block_shapes(
     text: &Parsed,
     nodes: &[Node],
     extensions: &BTreeSet<String>,
@@ -387,6 +395,7 @@ fn block_shapes(
                         fault: Some(ShapeFault {
                             code: DiagnosticCode::VariableSetTwice,
                             span: text.at(at).span,
+                            detail: text.text_at(at).to_string(),
                         }),
                         claims: None,
                     });
@@ -403,6 +412,7 @@ fn block_shapes(
                         fault: Some(ShapeFault {
                             code: DiagnosticCode::SnippetDefinedTwice,
                             span: text.at(at).span,
+                            detail: c.clone(),
                         }),
                         claims: None,
                     });
@@ -415,13 +425,14 @@ fn block_shapes(
     out
 }
 
-// ---- the graph's nodes
+// ---- the graph's nodes. Each arena's index is a handle's slot: never reused, so a detached node stays (flagged) for
+// the graph's life and an old slot never names a new thing (spec 6.1).
 
 /// The statements of a document's top level or of a statement's block.
 #[derive(Clone, Debug)]
 pub(crate) struct BlockNode {
-    #[allow(dead_code)] // kept for the edits (containing block)
     pub owner: Option<StmtId>,
+    pub doc: DocId,
     pub handles: Vec<StmtId>,
 }
 
@@ -435,6 +446,7 @@ pub(crate) struct StmtNode {
     pub block: Option<BlockId>,
     pub parameters: Vec<VarId>,
     pub variable: Option<VarId>,
+    pub detached: bool,
 }
 
 /// Where a value stands.
@@ -452,13 +464,13 @@ pub(crate) struct ValNode {
     pub vref: ValueRef,
     pub statement: StmtId,
     pub list: Option<ValId>,
-    #[allow(dead_code)]
     pub role: ValueRole,
     pub items: Vec<ValId>,
     pub name: Option<ValId>,
     pub start: Option<ValId>,
     pub end: Option<ValId>,
     pub index: Option<ValId>,
+    pub detached: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -467,13 +479,16 @@ pub(crate) struct VarNode {
     pub line: Option<StmtId>,
     pub token: usize,
     pub name: String,
+    /// A parameter's own flag; a set variable lives while its line does, an override always.
+    pub detached: bool,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct DocNode {
-    pub path: String,
-    pub parsed: Parsed,
-    /// Its text when read: the one its load's answer holds too.
+    /// Its resolved path, which never changes: handles keep a share of it, read without the graph's lock.
+    pub path: Arc<str>,
+    pub parsed: Arc<Parsed>,
+    /// Its text when read or last saved: the one its load's answer holds too, until a save.
     pub saved: Arc<str>,
     pub block: BlockId,
     pub statements_by_token: HashMap<usize, StmtId>,
@@ -494,7 +509,9 @@ pub(crate) struct Ledger {
     pub failure: Option<String>,
 }
 
-/// The graph's own state: its documents and their handles, its overrides and its read ledger.
+/// The graph's own state: its documents and their handles, its overrides and its read ledger. Cloned to build a
+/// change aside (an edit, a read, an override): the change commits by replacing the whole.
+#[derive(Clone)]
 pub(crate) struct Core {
     pub source: Arc<dyn DocumentSource>,
     pub extensions: Vec<(String, Arc<dyn Extension>)>,
@@ -515,7 +532,7 @@ pub(crate) struct Core {
 
 impl Core {
     pub fn document(&self, path: &str) -> Option<DocId> {
-        self.documents.iter().position(|d| d.path == path)
+        self.documents.iter().position(|d| &*d.path == path)
     }
 
     /// A statement's first value token after its keyword (a set's $name, a snippet's or use's name).
@@ -556,218 +573,85 @@ impl Core {
 
     /// A new document over its text, its handles built.
     pub fn make_document(&mut self, path: String, text: Arc<str>) -> DocId {
-        let parsed = parse_document(text.to_string());
-        let saved = text;
-        let block = self.blocks.len();
-        self.blocks.push(BlockNode {
-            owner: None,
-            handles: Vec::new(),
-        });
-        let doc = self.documents.len();
-        self.documents.push(DocNode {
-            path,
-            parsed,
-            saved,
-            block,
-            statements_by_token: HashMap::new(),
-            values_by_token: HashMap::new(),
-        });
-        let root = self.documents[doc].parsed.syntax.root().clone();
-        let handles = self.build_block(doc, &root, None, &[]);
-        self.blocks[block].handles = handles;
-        doc
+        super::edits::make_document(self, path, text)
     }
 
-    fn build_block(
-        &mut self,
-        doc: DocId,
-        container: &Node,
-        owner: Option<StmtId>,
-        claimed: &[String],
-    ) -> Vec<StmtId> {
-        let nodes = statement_nodes(container);
-        let shapes = block_shapes(
-            &self.documents[doc].parsed,
-            &nodes,
-            &self.extension_names,
-            claimed,
-        );
-        nodes
-            .iter()
-            .zip(shapes)
-            .map(|(n, s)| self.build_statement(doc, n, &s, owner))
-            .collect()
+    // ---- liveness (contract 4.3): every member but kind of a detached handle panics with a detached error first
+
+    /// The statement, when it is live.
+    ///
+    /// # Panics
+    /// When an edit detached it (a detached error).
+    pub fn live_statement(&self, s: StmtId) -> &StmtNode {
+        let node = &self.statements[s];
+        if node.detached {
+            detached("statement");
+        }
+        node
     }
 
-    fn build_statement(
-        &mut self,
-        doc: DocId,
-        n: &Node,
-        s: &Shape,
-        owner: Option<StmtId>,
-    ) -> StmtId {
-        let id = self.statements.len();
-        self.statements.push(StmtNode {
-            kind: s.kind,
-            doc,
-            tree: n.clone(),
-            parent: owner,
-            values: Vec::new(),
-            block: None,
-            parameters: Vec::new(),
-            variable: None,
-        });
-        if s.kind == StatementKind::Set {
-            let v = self.variables.len();
-            self.variables.push(VarNode {
-                kind: VariableKind::Set,
-                line: Some(id),
-                token: 0,
-                name: String::new(),
-            });
-            self.statements[id].variable = Some(v);
+    /// The value, when it is live.
+    ///
+    /// # Panics
+    /// When an edit detached it (a detached error).
+    pub fn live_value(&self, v: ValId) -> &ValNode {
+        let node = &self.values[v];
+        if node.detached {
+            detached("value");
         }
-        self.documents[doc]
-            .statements_by_token
-            .insert(n.start(), id);
-        let a =
-            (n.kind() == NodeKind::Directive).then(|| anatomy_of(&self.documents[doc].parsed, n));
-        let values = |core: &mut Core, skip: usize| -> Vec<ValId> {
-            match &a {
-                Some(a) => a
-                    .values
-                    .iter()
-                    .skip(skip)
-                    .map(|r| core.build_value(doc, r, id, None, ValueRole::Value))
-                    .collect(),
-                None => Vec::new(),
-            }
-        };
-        match s.kind {
-            StatementKind::Directive | StatementKind::Extension => {
-                let vs = values(self, 0);
-                self.statements[id].values = vs;
-                self.inner_block(doc, id, a.as_ref(), &[]);
-            }
-            StatementKind::Set | StatementKind::Use => {
-                let vs = values(self, 1);
-                self.statements[id].values = vs;
-            }
-            StatementKind::Snippet => {
-                let mut names = Vec::new();
-                for token in parameter_tokens(&self.documents[doc].parsed, n) {
-                    let p = self.variables.len();
-                    self.variables.push(VarNode {
-                        kind: VariableKind::Parameter,
-                        line: Some(id),
-                        token,
-                        name: String::new(),
-                    });
-                    self.statements[id].parameters.push(p);
-                    names.push(self.documents[doc].parsed.text_at(token)[1..].to_string());
-                }
-                self.inner_block(doc, id, a.as_ref(), &names);
-            }
-            StatementKind::Unreadable => {}
-        }
-        id
+        node
     }
 
-    fn inner_block(&mut self, doc: DocId, id: StmtId, a: Option<&Anatomy>, claimed: &[String]) {
-        let Some(block) = a.and_then(|a| a.block.clone()) else {
-            return;
-        };
-        let b = self.blocks.len();
-        self.blocks.push(BlockNode {
-            owner: Some(id),
-            handles: Vec::new(),
-        });
-        self.statements[id].block = Some(b);
-        let handles = self.build_block(doc, &block, Some(id), claimed);
-        self.blocks[b].handles = handles;
+    /// The variable, when it is live: a parameter detached itself or with its snippet line, a set variable with its
+    /// set line; an override never.
+    ///
+    /// # Panics
+    /// When an edit detached it (a detached error).
+    pub fn live_variable(&self, v: VarId) -> &VarNode {
+        let node = &self.variables[v];
+        if node.kind == VariableKind::Parameter && node.detached {
+            detached("parameter");
+        }
+        if let Some(line) = node.line {
+            self.live_statement(line);
+        }
+        node
     }
 
-    fn build_value(
-        &mut self,
-        doc: DocId,
-        r: &ValueRef,
-        statement: StmtId,
-        list: Option<ValId>,
-        role: ValueRole,
-    ) -> ValId {
-        let p = &self.documents[doc].parsed;
-        let kind = value_kind_of(p, r);
-        let id = self.values.len();
-        self.values.push(ValNode {
-            kind,
-            doc,
-            vref: r.clone(),
-            statement,
-            list,
-            role,
-            items: Vec::new(),
-            name: None,
-            start: None,
-            end: None,
-            index: None,
-        });
-        if role != ValueRole::Name {
-            self.documents[doc].values_by_token.insert(r.start, id);
+    /// The block, when its owner is live (a document's top level always is).
+    ///
+    /// # Panics
+    /// When an edit detached its owner (a detached error).
+    pub fn live_block(&self, b: BlockId) -> &BlockNode {
+        let node = &self.blocks[b];
+        if let Some(owner) = node.owner {
+            self.live_statement(owner);
         }
-        if kind == ValueKind::List && !r.is_token() {
-            let items = items_of(&self.documents[doc].parsed, r.tree.as_ref().unwrap());
-            let ids = items
-                .iter()
-                .map(|item| self.build_value(doc, item, statement, Some(id), ValueRole::Value))
-                .collect();
-            self.values[id].items = ids;
-        } else if matches!(kind, ValueKind::Slice | ValueKind::Index) && !r.is_token() {
-            let name = self.build_value(
-                doc,
-                &ValueRef::token(r.start),
-                statement,
-                None,
-                ValueRole::Name,
-            );
-            self.values[id].name = Some(name);
-            let inner: Vec<usize> = (r.start + 2..r.end - 1).collect();
-            let p = &self.documents[doc].parsed;
-            let tilde = inner.iter().position(|&i| p.is(i, TokenKind::Tilde));
-            let bound_at = |core: &mut Core, at: Option<usize>| -> Option<ValId> {
-                let token = *inner.get(at?)?;
-                let p = &core.documents[doc].parsed;
-                if p.is(token, TokenKind::Integer) || p.is(token, TokenKind::Variable) {
-                    Some(core.build_value(
-                        doc,
-                        &ValueRef::token(token),
-                        statement,
-                        None,
-                        ValueRole::Bound,
-                    ))
-                } else {
-                    None
-                }
-            };
-            if kind == ValueKind::Index {
-                let index = bound_at(self, Some(0));
-                self.values[id].index = index;
-            } else {
-                let t = tilde.map_or(-1, |t| t as isize);
-                let start = if t == 0 {
-                    None
-                } else {
-                    bound_at(self, Some(0))
-                };
-                let end = if ((t + 1) as usize) < inner.len() {
-                    bound_at(self, Some((t + 1) as usize))
-                } else {
-                    None
-                };
-                self.values[id].start = start;
-                self.values[id].end = end;
-            }
-        }
-        id
+        node
+    }
+
+    /// Whether a statement is detached.
+    pub fn statement_detached(&self, s: StmtId) -> bool {
+        self.statements[s].detached
+    }
+
+    /// Whether a value is detached.
+    pub fn value_detached(&self, v: ValId) -> bool {
+        self.values[v].detached
+    }
+
+    /// Whether a variable is detached (a parameter itself, or a set variable's or parameter's line).
+    pub fn variable_detached(&self, v: VarId) -> bool {
+        let node = &self.variables[v];
+        (node.kind == VariableKind::Parameter && node.detached)
+            || node.line.is_some_and(|line| self.statements[line].detached)
+    }
+
+    /// Whether a block's owner is detached.
+    pub fn block_detached(&self, b: BlockId) -> bool {
+        self.blocks[b]
+            .owner
+            .is_some_and(|owner| self.statements[owner].detached)
     }
 }
 
@@ -795,7 +679,7 @@ pub(crate) fn value_kind_of(p: &Parsed, r: &ValueRef) -> ValueKind {
     ValueKind::Word
 }
 
-fn is_trivia(kind: TokenKind) -> bool {
+pub(crate) fn is_trivia(kind: TokenKind) -> bool {
     matches!(kind, TokenKind::Space | TokenKind::Newline)
 }
 

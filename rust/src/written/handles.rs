@@ -1,32 +1,43 @@
-//! The written layer's handles: each is the graph (shared) and an index. Cheap to clone, `Send` and `Sync`.
+//! The written layer's handles. A live handle (a document, block, statement, value or variable) is its graph's
+//! shared state and a slot: cheap to clone, `Send` and `Sync`, equal when it names the same object of the same graph.
+//! An edit keeps the slots of the things whose tokens it leaves (spec 6.1) and detaches the rest; a detached handle
+//! panics with a [`DetachedError`](crate::DetachedError) in every member but `kind` and `is_detached`. Every member
+//! takes the graph's lock for the whole call. A snapshot (a copy, an edge, a resolution, the expansion and its items,
+//! an expanded value) keeps the worked-out state it came from, so its getters borrow; the handles it hands out are
+//! live.
 
 use std::fmt;
 use std::sync::Arc;
 
 use crate::api::{DiagnosticCode, StatementKind, UnreadableReason, ValueKind, VariableKind};
 use crate::diagnostic::describe;
-use crate::error::{misuse, DiagnosticError, Error};
+use crate::error::{index_out_of_range, misuse, DiagnosticError, Error, SaveError};
+use crate::io::{DocumentWriter, FileWrite, WriteError};
 use crate::rules;
 use crate::shared::{
     Code, DirectiveOrigin, LocatedDiagnostic, Origin, Place, PlaceOrOverride, ProgramCode, Step,
 };
 use crate::syntax::Syntax;
 use crate::written::bind::{ExpId, ExpNode, Winner};
-use crate::written::core::{owned_range, BlockId, DocId, StmtId, ValId, VarId};
-use crate::written::GraphData;
+use crate::written::core::{owned_range, Core, StmtId, ValId, VarId};
+use crate::written::edits;
+use crate::written::state::{GraphRef, Worked};
+use crate::written::{
+    check_directive_name, check_override, check_variable_name, read_unread, ConfigText,
+};
 
-macro_rules! handle {
+macro_rules! live_handle {
     ($(#[$m:meta])* $name:ident) => {
         $(#[$m])*
         #[derive(Clone)]
         pub struct $name {
-            pub(crate) g: Arc<GraphData>,
+            pub(crate) g: GraphRef,
             pub(crate) id: usize,
         }
 
         impl PartialEq for $name {
             fn eq(&self, other: &Self) -> bool {
-                Arc::ptr_eq(&self.g, &other.g) && self.id == other.id
+                self.g.same(&other.g) && self.id == other.id
             }
         }
 
@@ -34,7 +45,7 @@ macro_rules! handle {
 
         impl std::hash::Hash for $name {
             fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-                (Arc::as_ptr(&self.g) as usize).hash(state);
+                self.g.address().hash(state);
                 self.id.hash(state);
             }
         }
@@ -47,543 +58,995 @@ macro_rules! handle {
     };
 }
 
-fn many<T>(
-    g: &Arc<GraphData>,
-    ids: impl IntoIterator<Item = usize>,
-    make: fn(Arc<GraphData>, usize) -> T,
-) -> Vec<T> {
-    ids.into_iter().map(|id| make(g.clone(), id)).collect()
+macro_rules! snapshot {
+    ($(#[$m:meta])* $name:ident) => {
+        $(#[$m])*
+        #[derive(Clone)]
+        pub struct $name {
+            pub(crate) g: GraphRef,
+            pub(crate) w: Arc<Worked>,
+            pub(crate) id: usize,
+        }
+
+        impl PartialEq for $name {
+            fn eq(&self, other: &Self) -> bool {
+                Arc::ptr_eq(&self.w, &other.w) && self.id == other.id
+            }
+        }
+
+        impl Eq for $name {}
+
+        impl std::hash::Hash for $name {
+            fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+                (Arc::as_ptr(&self.w) as usize).hash(state);
+                self.id.hash(state);
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}({})", stringify!($name), self.id)
+            }
+        }
+    };
 }
 
+fn statements(g: &GraphRef, ids: impl IntoIterator<Item = StmtId>) -> Vec<Statement> {
+    ids.into_iter()
+        .map(|id| Statement { g: g.clone(), id })
+        .collect()
+}
+
+fn values(g: &GraphRef, ids: impl IntoIterator<Item = ValId>) -> Vec<WrittenValue> {
+    ids.into_iter()
+        .map(|id| WrittenValue { g: g.clone(), id })
+        .collect()
+}
+
+fn variables(g: &GraphRef, ids: impl IntoIterator<Item = VarId>) -> Vec<Variable> {
+    ids.into_iter()
+        .map(|id| Variable { g: g.clone(), id })
+        .collect()
+}
+
+fn snapshots<T>(
+    g: &GraphRef,
+    w: &Arc<Worked>,
+    ids: impl IntoIterator<Item = usize>,
+    make: fn(GraphRef, Arc<Worked>, usize) -> T,
+) -> Vec<T> {
+    ids.into_iter()
+        .map(|id| make(g.clone(), w.clone(), id))
+        .collect()
+}
+
+fn document(g: &GraphRef, core: &Core, id: usize) -> Document {
+    Document {
+        g: g.clone(),
+        id,
+        path: core.documents[id].path.clone(),
+    }
+}
+
+/// A statement's name: a directive's; an extension line's without its '@'; a snippet line's snippet name. Empty for
+/// the others.
+fn statement_name(core: &Core, id: StmtId) -> String {
+    let node = &core.statements[id];
+    let parsed = &core.documents[node.doc].parsed;
+    match node.kind {
+        StatementKind::Directive => parsed.text_at(node.tree.start()).to_string(),
+        StatementKind::Extension => parsed.text_at(node.tree.start())[1..].to_string(),
+        StatementKind::Snippet => parsed.text_at(core.first_arg_token(id)).to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Every set line's and snippet line's variables (documents in order, then text order), then the overrides'.
+fn all_variables(core: &Core) -> Vec<VarId> {
+    let mut all = Vec::new();
+    for doc in &core.documents {
+        let mut stack: Vec<StmtId> = core.blocks[doc.block]
+            .handles
+            .iter()
+            .rev()
+            .copied()
+            .collect();
+        while let Some(s) = stack.pop() {
+            let st = &core.statements[s];
+            if st.kind == StatementKind::Set {
+                all.push(st.variable.unwrap());
+            }
+            if st.kind == StatementKind::Snippet {
+                all.extend_from_slice(&st.parameters);
+            }
+            if let Some(b) = st.block {
+                stack.extend(core.blocks[b].handles.iter().rev().copied());
+            }
+        }
+    }
+    for (name, _) in &core.override_texts {
+        all.push(core.override_variables[name]);
+    }
+    all
+}
+
+/// The variable a reference binds to by where it is written; None when free. Nearest first, as the binding picks:
+/// block by block outward, the set lines above in that block, then the parameters of the snippet whose body it is.
+fn declaration_of(core: &Core, reference: ValId, name: &str) -> Option<VarId> {
+    let value = &core.values[reference];
+    let doc = &core.documents[value.doc];
+    let mut s = Some(value.statement);
+    while let Some(at) = s {
+        let parent = core.statements[at].parent;
+        let items = match parent.and_then(|p| core.statements[p].block) {
+            Some(b) => &core.blocks[b].handles,
+            None => &core.blocks[doc.block].handles,
+        };
+        if let Some(pos) = items.iter().position(|&x| x == at) {
+            for &candidate in items[..pos].iter().rev() {
+                let c = &core.statements[candidate];
+                if c.kind == StatementKind::Set && core.variable_name(c.variable.unwrap()) == name {
+                    return c.variable;
+                }
+            }
+        }
+        if let Some(p) = parent {
+            if core.statements[p].kind == StatementKind::Snippet {
+                for &param in &core.statements[p].parameters {
+                    if core.variable_name(param) == name {
+                        return Some(param);
+                    }
+                }
+            }
+        }
+        s = parent;
+    }
+    None
+}
+
+// ---- the graph
+
 /// A loaded config as written: every document, its overrides, its edges, variables and diagnostics, and its
-/// expansion.
+/// expansion; edited through its handles, read again and saved. A clone is the same graph. One lock inside is held for
+/// each whole call on the graph or its handles (sources, writers and extensions included), so calls from several
+/// threads take turns; a source, writer or extension that calls back into the graph it serves panics with a misuse
+/// error.
 #[derive(Clone)]
-pub struct DocumentGraph(pub(crate) Arc<GraphData>);
+pub struct DocumentGraph(pub(crate) GraphRef);
 
 impl fmt::Debug for DocumentGraph {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "DocumentGraph({})", self.0.core.documents[0].path)
+        write!(f, "DocumentGraph({})", self.0.version())
     }
 }
 
 impl DocumentGraph {
     /// The root document.
     pub fn root(&self) -> Document {
-        Document {
-            g: self.0.clone(),
-            id: 0,
-        }
+        let state = self.0.lock();
+        document(&self.0, &state.core, 0)
     }
     /// Every document, in read order (the root first).
     pub fn documents(&self) -> Vec<Document> {
-        many(&self.0, 0..self.0.core.documents.len(), |g, id| Document {
-            g,
-            id,
-        })
+        let state = self.0.lock();
+        (0..state.core.documents.len())
+            .map(|id| document(&self.0, &state.core, id))
+            .collect()
     }
     /// The document of a resolved path.
     pub fn document(&self, resolved_path: &str) -> Option<Document> {
-        self.0.doc_of_path(resolved_path).map(|id| Document {
-            g: self.0.clone(),
-            id,
-        })
+        let state = self.0.lock();
+        state
+            .core
+            .document(resolved_path)
+            .map(|id| document(&self.0, &state.core, id))
     }
     /// The fingerprint of this load (spec 6.3, 6.11): the SHA-256, as 64 lowercase hex digits, of every answer the
     /// document source gave the load, in the order it asked. Two loads that got the same answers have the same
-    /// version, whatever their overrides.
+    /// version, whatever their overrides. Edits, `read` and `save` leave it as the load fixed it.
     pub fn version(&self) -> &str {
         self.0.version()
     }
-    /// The overrides it was loaded with, by name, in order.
+    /// The overrides, by name, in order: those it was loaded with, as `set_override` left them.
     pub fn overrides(&self) -> Vec<(String, String)> {
-        self.0.core.override_texts.clone()
+        self.0.lock().core.override_texts.clone()
     }
     /// Every extension line's copy that splices files in, in walk order.
     pub fn edges(&self) -> Vec<DocumentEdge> {
-        many(&self.0, 0..self.0.binding.edges.len(), |g, id| {
-            DocumentEdge { g, id }
+        let w = self.0.lock().worked();
+        snapshots(&self.0, &w, 0..w.binding.edges.len(), |g, w, id| {
+            DocumentEdge { g, w, id }
         })
     }
-    /// The edges whose files are not read (E3007): none after a load, which reads every file it can.
+    /// The edges whose files are not read (E3007): none after a load or a `read`, which read every file they can.
     pub fn unread(&self) -> Vec<DocumentEdge> {
-        many(&self.0, self.0.binding.unread.iter().copied(), |g, id| {
-            DocumentEdge { g, id }
-        })
+        let w = self.0.lock().worked();
+        let ids = w.binding.unread.clone();
+        snapshots(&self.0, &w, ids, |g, w, id| DocumentEdge { g, w, id })
     }
     /// Every set line's and snippet line's variables (documents in order, then text order), then the overrides'.
     pub fn variables(&self) -> Vec<Variable> {
-        let core = &self.0.core;
-        let mut all = Vec::new();
-        for doc in &core.documents {
-            let mut stack: Vec<StmtId> = core.blocks[doc.block]
-                .handles
-                .iter()
-                .rev()
-                .copied()
-                .collect();
-            while let Some(s) = stack.pop() {
-                let st = &core.statements[s];
-                if st.kind == StatementKind::Set {
-                    all.push(st.variable.unwrap());
-                }
-                if st.kind == StatementKind::Snippet {
-                    all.extend_from_slice(&st.parameters);
-                }
-                if let Some(b) = st.block {
-                    stack.extend(core.blocks[b].handles.iter().rev().copied());
-                }
-            }
-        }
-        for (name, _) in &core.override_texts {
-            all.push(core.override_variables[name]);
-        }
-        many(&self.0, all, |g, id| Variable { g, id })
+        let state = self.0.lock();
+        variables(&self.0, all_variables(&state.core))
     }
     /// The variables of one name.
     pub fn variables_named(&self, name: &str) -> Vec<Variable> {
-        self.variables()
+        let state = self.0.lock();
+        let core = &state.core;
+        let ids = all_variables(core)
             .into_iter()
-            .filter(|v| v.name() == name)
-            .collect()
+            .filter(|&v| core.variable_name(v) == name);
+        variables(&self.0, ids)
     }
     /// Every document's syntax diagnostics (documents in order), then what the expansion found, in walk order.
-    pub fn diagnostics(&self) -> &[LocatedDiagnostic] {
-        &self.0.diagnostics
+    pub fn diagnostics(&self) -> Vec<LocatedDiagnostic> {
+        self.0.lock().worked().diagnostics.clone()
     }
     /// The expansion: every directive after variables, snippets and extensions, with the unreadable statements.
     pub fn expand(&self) -> Expansion {
-        Expansion(self.0.clone())
+        Expansion {
+            g: self.0.clone(),
+            w: self.0.lock().worked(),
+        }
+    }
+
+    /// Adds, changes or (with `None`) removes one override (spec 6.3), through the check of an override. A changed
+    /// name keeps its place in `overrides()`; a new one, or one removed before, goes at the end. One name keeps one
+    /// variable for the graph's life.
+    ///
+    /// # Errors
+    /// A bad text error for a text that is not values, that names a `$name`, or that holds no value; nothing changes.
+    ///
+    /// # Panics
+    /// For a name that is not a variable name (a misuse error; [`is_variable_name`](crate::written::is_variable_name)
+    /// checks first).
+    pub fn set_override(&self, name: &str, text: Option<&ConfigText>) -> Result<(), Error> {
+        check_variable_name(name);
+        let mut state = self.0.lock();
+        let mut core = state.core.clone();
+        match text {
+            None => {
+                let Some(at) = core.override_texts.iter().position(|(n, _)| n == name) else {
+                    return Ok(());
+                };
+                core.override_texts.remove(at);
+                core.overrides.remove(name);
+            }
+            Some(text) => check_override(&mut core, name, text.as_str())?,
+        }
+        state.commit(core, None);
+        Ok(())
+    }
+
+    /// Resolves and reads what `unread()` names, through the graph's document source, until nothing new is named
+    /// (spec 6.3); keeps every text and every failure it already had. Returns the resolved paths this call read, in
+    /// read order.
+    pub fn read(&self) -> Vec<String> {
+        let mut state = self.0.lock();
+        let mut core = state.core.clone();
+        let (read, binding) = read_unread(&mut core, &mut Vec::new());
+        let worked = Arc::new(Worked::of(&core, binding));
+        state.commit(core, Some(worked));
+        read
+    }
+
+    /// Hands every document whose text differs from its saved text to `writer` in one batch (spec 6.8), in
+    /// documents order; with none, the writer is not called. When the writer succeeds, each written document's saved
+    /// text becomes the text handed over. Returns the resolved paths handed over.
+    ///
+    /// # Errors
+    /// A save error when the writer fails: its lost update unchanged, or any other failure with the paths handed over
+    /// and the failure as its cause. No saved text changes.
+    pub fn save(&self, writer: &dyn DocumentWriter) -> Result<Vec<String>, Error> {
+        let mut state = self.0.lock();
+        let mut changed = Vec::new();
+        let mut files = Vec::new();
+        for (id, doc) in state.core.documents.iter().enumerate() {
+            if doc.parsed.text != *doc.saved {
+                changed.push(id);
+                files.push(FileWrite {
+                    resolved_path: doc.path.to_string(),
+                    text: doc.parsed.text.clone(),
+                    saved_text: doc.saved.to_string(),
+                });
+            }
+        }
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let paths: Vec<String> = files.iter().map(|f| f.resolved_path.clone()).collect();
+        match writer.write(&files) {
+            Ok(()) => {}
+            Err(WriteError::LostUpdate(e)) => return Err(SaveError::LostUpdate(e).into()),
+            Err(WriteError::Failed(cause)) => return Err(SaveError::Failed { paths, cause }.into()),
+        }
+        let saved: Vec<Arc<str>> = files.into_iter().map(|f| Arc::from(f.text)).collect();
+        for (id, text) in changed.into_iter().zip(saved) {
+            state.core.documents[id].saved = text;
+        }
+        Ok(paths)
     }
 }
 
-handle!(
-    /// One file of the graph.
-    Document
-);
+// ---- documents
+
+/// One file of the graph. Never detached: an edit changes its text, not the document.
+#[derive(Clone)]
+pub struct Document {
+    pub(crate) g: GraphRef,
+    pub(crate) id: usize,
+    path: Arc<str>,
+}
+
+impl PartialEq for Document {
+    fn eq(&self, other: &Self) -> bool {
+        self.g.same(&other.g) && self.id == other.id
+    }
+}
+
+impl Eq for Document {}
+
+impl std::hash::Hash for Document {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.g.address().hash(state);
+        self.id.hash(state);
+    }
+}
+
+impl fmt::Debug for Document {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Document({})", self.path)
+    }
+}
 
 impl Document {
-    fn node(&self) -> &crate::written::core::DocNode {
-        &self.g.core.documents[self.id]
-    }
     /// The path the source resolved it to.
     pub fn resolved_path(&self) -> &str {
-        &self.node().path
+        &self.path
     }
-    /// Its text when read.
-    pub fn saved_text(&self) -> &str {
-        &self.node().saved
+    /// Its text when read or last saved.
+    pub fn saved_text(&self) -> String {
+        self.g.lock().core.documents[self.id].saved.to_string()
     }
     /// Its current text.
-    pub fn text(&self) -> &str {
-        &self.node().parsed.text
+    pub fn text(&self) -> String {
+        self.g.lock().core.documents[self.id].parsed.text.clone()
     }
-    /// Its parse.
-    pub fn syntax(&self) -> &Syntax {
-        &self.node().parsed.syntax
+    /// Its current parse.
+    pub fn syntax(&self) -> Syntax {
+        self.g.lock().core.documents[self.id].parsed.syntax.clone()
     }
     /// Its top-level statements.
     pub fn block(&self) -> WrittenBlock {
         WrittenBlock {
             g: self.g.clone(),
-            id: self.node().block,
+            id: self.g.lock().core.documents[self.id].block,
         }
     }
     /// The edges that splice it in, in walk order.
     pub fn included_by(&self) -> Vec<DocumentEdge> {
-        let path = self.resolved_path();
-        let ids = self
-            .g
+        let w = self.g.lock().worked();
+        let ids: Vec<usize> = w
             .binding
             .edges
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.targets.iter().any(|t| t == path))
-            .map(|(i, _)| i);
-        many(&self.g, ids.collect::<Vec<_>>(), |g, id| DocumentEdge {
-            g,
-            id,
-        })
+            .filter(|(_, e)| e.targets.iter().any(|t| **t == *self.path))
+            .map(|(i, _)| i)
+            .collect();
+        snapshots(&self.g, &w, ids, |g, w, id| DocumentEdge { g, w, id })
+    }
+    /// Replaces its whole text with any text, broken or not (spec 6.4). Every handle into it but the document itself
+    /// detaches; its saved text is untouched.
+    pub fn replace_with_text(&self, text: &ConfigText) {
+        let mut state = self.g.lock();
+        let mut core = state.core.clone();
+        edits::replace_document(&mut core, self.id, text.as_str());
+        state.commit(core, None);
     }
 }
 
-handle!(
+live_handle!(
     /// The statements of a document's top level or of a statement's block.
     WrittenBlock
 );
 
 impl WrittenBlock {
-    fn ids(&self) -> &[StmtId] {
-        let _: BlockId = self.id;
-        &self.g.core.blocks[self.id].handles
+    fn with<T>(&self, read: impl FnOnce(&Core, &[StmtId]) -> T) -> T {
+        let state = self.g.lock();
+        read(&state.core, &state.core.live_block(self.id).handles)
     }
     /// Its statements, in order.
+    ///
+    /// # Panics
+    /// When its owner is detached (a detached error), as in every member but `is_detached`.
     pub fn statements(&self) -> Vec<Statement> {
-        many(&self.g, self.ids().to_vec(), |g, id| Statement { g, id })
+        self.with(|_, ids| statements(&self.g, ids.iter().copied()))
     }
     /// How many statements it holds.
     pub fn len(&self) -> usize {
-        self.ids().len()
+        self.with(|_, ids| ids.len())
     }
     /// Whether it holds none.
     pub fn is_empty(&self) -> bool {
-        self.ids().is_empty()
+        self.with(|_, ids| ids.is_empty())
     }
     /// The statement at an index.
     pub fn get(&self, index: usize) -> Option<Statement> {
-        self.ids().get(index).map(|&id| Statement {
-            g: self.g.clone(),
-            id,
+        self.with(|_, ids| {
+            ids.get(index).map(|&id| Statement {
+                g: self.g.clone(),
+                id,
+            })
         })
     }
     /// Its directives, of one name when given.
     pub fn directives(&self, name: Option<&str>) -> Vec<Statement> {
-        self.statements()
-            .into_iter()
-            .filter(|s| s.kind() == StatementKind::Directive && name.is_none_or(|n| s.name() == n))
-            .collect()
+        self.with(|core, ids| {
+            let found = ids.iter().copied().filter(|&s| {
+                core.statements[s].kind == StatementKind::Directive
+                    && name.is_none_or(|n| statement_name(core, s) == n)
+            });
+            statements(&self.g, found)
+        })
+    }
+    /// Whether an edit detached the statement whose block it is.
+    pub fn is_detached(&self) -> bool {
+        self.g.lock().core.block_detached(self.id)
+    }
+    /// Inserts statements before the one at `index` (`len()` appends), on lines of their own, indented as their
+    /// siblings (spec 6.5); returns the new statements.
+    ///
+    /// # Errors
+    /// A bad text error for a text that is not statements, or that breaks a statement rule; nothing changes.
+    ///
+    /// # Panics
+    /// For an index past `len()` (an index out of range); when its owner is detached (a detached error).
+    pub fn insert_statements(
+        &self,
+        index: usize,
+        text: &ConfigText,
+    ) -> Result<Vec<Statement>, Error> {
+        let mut state = self.g.lock();
+        let count = state.core.live_block(self.id).handles.len();
+        if index > count {
+            index_out_of_range(format!("statement index {index} is outside 0..{count}"));
+        }
+        let mut core = state.core.clone();
+        let made = edits::insert_statements(&mut core, self.id, index, text.as_str())?;
+        state.commit(core, None);
+        Ok(statements(&self.g, made))
+    }
+    /// Inserts statements at the end, as `insert_statements(len(), text)` does.
+    ///
+    /// # Errors
+    /// As [`WrittenBlock::insert_statements`].
+    ///
+    /// # Panics
+    /// When its owner is detached (a detached error).
+    pub fn add_statements(&self, text: &ConfigText) -> Result<Vec<Statement>, Error> {
+        let mut state = self.g.lock();
+        let count = state.core.live_block(self.id).handles.len();
+        let mut core = state.core.clone();
+        let made = edits::insert_statements(&mut core, self.id, count, text.as_str())?;
+        state.commit(core, None);
+        Ok(statements(&self.g, made))
     }
 }
 
-handle!(
+// ---- statements
+
+live_handle!(
     /// One statement as written: a directive, an extension line, a set, snippet or use line, or a line that cannot be
-    /// read. Its kind's own members are on it; each says which kinds have it.
+    /// read. Its kind's own members are on it; each says which kinds have it. Every member but `kind` and
+    /// `is_detached` panics with a detached error once an edit detached it.
     Statement
 );
 
 impl Statement {
-    fn node(&self) -> &crate::written::core::StmtNode {
-        &self.g.core.statements[self.id]
+    /// Runs `read` on the live statement's core, under the graph's lock.
+    fn with<T>(&self, read: impl FnOnce(&Core) -> T) -> T {
+        let state = self.g.lock();
+        state.core.live_statement(self.id);
+        read(&state.core)
     }
-    fn parsed(&self) -> &crate::written::core::Parsed {
-        &self.g.core.documents[self.node().doc].parsed
+    /// Runs an edit on a clone of the core, under the lock, and commits it when it succeeds.
+    fn edit<T>(&self, change: impl FnOnce(&mut Core) -> Result<T, Error>) -> Result<T, Error> {
+        let mut state = self.g.lock();
+        state.core.live_statement(self.id);
+        let mut core = state.core.clone();
+        let out = change(&mut core)?;
+        state.commit(core, None);
+        Ok(out)
     }
-    /// Its kind.
+    /// Its kind (also when detached).
     pub fn kind(&self) -> StatementKind {
-        self.node().kind
+        self.g.lock().core.statements[self.id].kind
+    }
+    /// Whether an edit detached it.
+    pub fn is_detached(&self) -> bool {
+        self.g.lock().core.statement_detached(self.id)
     }
     /// Its document.
     pub fn document(&self) -> Document {
-        Document {
-            g: self.g.clone(),
-            id: self.node().doc,
-        }
+        self.with(|core| document(&self.g, core, core.statements[self.id].doc))
     }
     /// The statement whose block holds it; None at a document's top level.
     pub fn parent(&self) -> Option<Statement> {
-        self.node().parent.map(|id| Statement {
-            g: self.g.clone(),
-            id,
+        self.with(|core| {
+            core.statements[self.id].parent.map(|id| Statement {
+                g: self.g.clone(),
+                id,
+            })
         })
     }
     /// Its owned span: from a comment line directly above it to its trailing comment.
     pub fn place(&self) -> Place {
-        let (a, b) = owned_range(self.parsed(), &self.node().tree);
-        Place::new(
-            self.document().resolved_path().to_string(),
-            self.parsed().span_of(a, b),
-        )
+        self.with(|core| {
+            let node = &core.statements[self.id];
+            let doc = &core.documents[node.doc];
+            let (a, b) = owned_range(&doc.parsed, &node.tree);
+            Place::new(&*doc.path, doc.parsed.span_of(a, b))
+        })
     }
     /// Its owned text.
     pub fn text(&self) -> String {
-        let (a, b) = owned_range(self.parsed(), &self.node().tree);
-        self.parsed().text_of(a, b)
+        self.with(|core| {
+            let node = &core.statements[self.id];
+            let parsed = &core.documents[node.doc].parsed;
+            let (a, b) = owned_range(parsed, &node.tree);
+            parsed.text_of(a, b)
+        })
     }
     /// Every copy of it the expansion made, in walk order.
     pub fn copies(&self) -> Vec<Copy> {
-        let ids = self
-            .g
+        let w = {
+            let mut state = self.g.lock();
+            state.core.live_statement(self.id);
+            state.worked()
+        };
+        let ids = w
             .binding
             .copies_of
             .get(&self.id)
             .cloned()
             .unwrap_or_default();
-        many(&self.g, ids, |g, id| Copy { g, id })
+        snapshots(&self.g, &w, ids, |g, w, id| Copy { g, w, id })
     }
     /// A directive's name; an extension line's without its '@'; a snippet line's snippet name. Empty for the others.
     pub fn name(&self) -> String {
-        match self.kind() {
-            StatementKind::Directive => self.parsed().text_at(self.node().tree.start()).to_string(),
-            StatementKind::Extension => {
-                self.parsed().text_at(self.node().tree.start())[1..].to_string()
-            }
-            StatementKind::Snippet => self
-                .parsed()
-                .text_at(self.g.core.first_arg_token(self.id))
-                .to_string(),
-            _ => String::new(),
-        }
+        self.with(|core| statement_name(core, self.id))
     }
     /// A use line's snippet name; empty for the others.
     pub fn snippet_name(&self) -> String {
-        match self.kind() {
-            StatementKind::Use => self
-                .parsed()
-                .text_at(self.g.core.first_arg_token(self.id))
-                .to_string(),
+        self.with(|core| match core.statements[self.id].kind {
+            StatementKind::Use => {
+                let parsed = &core.documents[core.statements[self.id].doc].parsed;
+                parsed.text_at(core.first_arg_token(self.id)).to_string()
+            }
             _ => String::new(),
-        }
+        })
     }
     /// Its values as written: a directive's and an extension line's; a set or use line's after its first argument.
     pub fn values(&self) -> Vec<WrittenValue> {
-        many(&self.g, self.node().values.clone(), |g, id| WrittenValue {
-            g,
-            id,
-        })
+        self.with(|core| values(&self.g, core.statements[self.id].values.iter().copied()))
     }
     /// Its block: a directive's or an extension line's when written with one; a snippet line's body.
     pub fn block(&self) -> Option<WrittenBlock> {
-        self.node().block.map(|id| WrittenBlock {
-            g: self.g.clone(),
-            id,
+        self.with(|core| {
+            core.statements[self.id].block.map(|id| WrittenBlock {
+                g: self.g.clone(),
+                id,
+            })
         })
     }
     /// A set line's variable.
     pub fn variable(&self) -> Option<Variable> {
-        self.node().variable.map(|id| Variable {
-            g: self.g.clone(),
-            id,
+        self.with(|core| {
+            core.statements[self.id].variable.map(|id| Variable {
+                g: self.g.clone(),
+                id,
+            })
         })
     }
     /// A snippet line's parameters.
     pub fn parameters(&self) -> Vec<Variable> {
-        many(&self.g, self.node().parameters.clone(), |g, id| Variable {
-            g,
-            id,
-        })
+        self.with(|core| variables(&self.g, core.statements[self.id].parameters.iter().copied()))
     }
     /// A use line's resolutions, one per copy.
     pub fn snippets(&self) -> Vec<Resolution> {
-        let ids = self
-            .g
-            .binding
-            .by_use
-            .get(&self.id)
-            .cloned()
-            .unwrap_or_default();
-        many(&self.g, ids, |g, id| Resolution { g, id })
+        let w = {
+            let mut state = self.g.lock();
+            state.core.live_statement(self.id);
+            state.worked()
+        };
+        let ids = w.binding.by_use.get(&self.id).cloned().unwrap_or_default();
+        snapshots(&self.g, &w, ids, |g, w, id| Resolution { g, w, id })
+    }
+
+    /// Replaces it and its owned comments with zero or more statements, indented as it was (spec 6.4); returns the
+    /// new statements. This handle detaches; blank text removes it.
+    ///
+    /// # Errors
+    /// A bad text error for a text that is not statements, or that breaks a statement rule; nothing changes.
+    pub fn replace_with_text(&self, text: &ConfigText) -> Result<Vec<Statement>, Error> {
+        let made = self.edit(|core| edits::replace_statement(core, self.id, text.as_str()))?;
+        Ok(statements(&self.g, made))
+    }
+    /// Removes it with its owned comments, and its line when nothing else is on it (spec 6.4); then it is detached.
+    ///
+    /// # Errors
+    /// A bad text error (E2010) when the document, already nested past MAX_NESTING, would still be past it (spec 2.8);
+    /// nothing changes.
+    pub fn remove(&self) -> Result<(), Error> {
+        self.edit(|core| edits::remove_statement(core, self.id))
+    }
+    /// Inserts statements before this one, as its block's `insert_statements` does at this one's index.
+    ///
+    /// # Errors
+    /// As [`WrittenBlock::insert_statements`].
+    pub fn insert_before(&self, text: &ConfigText) -> Result<Vec<Statement>, Error> {
+        let made = self.edit(|core| {
+            let block = edits::containing_block(core, self.id);
+            let at = edits::position_of(core, block, self.id);
+            edits::insert_statements(core, block, at, text.as_str())
+        })?;
+        Ok(statements(&self.g, made))
+    }
+    /// Inserts statements after this one, as its block's `insert_statements` does at the index after this one's.
+    ///
+    /// # Errors
+    /// As [`WrittenBlock::insert_statements`].
+    pub fn insert_after(&self, text: &ConfigText) -> Result<Vec<Statement>, Error> {
+        let made = self.edit(|core| {
+            let block = edits::containing_block(core, self.id);
+            let at = edits::position_of(core, block, self.id);
+            edits::insert_statements(core, block, at + 1, text.as_str())
+        })?;
+        Ok(statements(&self.g, made))
+    }
+    /// A directive's rename (spec 6.5): its name token; the handle stays. Moves to the directive's typed view in
+    /// slice 3 of kno-6ae.
+    ///
+    /// # Errors
+    /// A bad text error (E2010) only for a document already nested past MAX_NESTING (spec 2.8); nothing changes.
+    ///
+    /// # Panics
+    /// When it is not a directive, or `name` is not one word (a misuse error;
+    /// [`is_directive_name`](crate::written::is_directive_name) checks first).
+    pub fn rename(&self, name: &str) -> Result<(), Error> {
+        self.edit(|core| {
+            if core.statements[self.id].kind != StatementKind::Directive {
+                misuse(format!(
+                    "rename(): a {} has no rename (only a directive)",
+                    core.statements[self.id].kind
+                ));
+            }
+            check_directive_name(name);
+            edits::rename_statement(core, self.id, name)
+        })
+    }
+    /// Replaces its values with `text`, comments between them included (spec 6.5): a directive's and an extension
+    /// line's values, a set line's or use line's values after its first argument. The empty text removes them (on a
+    /// set line it is refused, E5009). Moves to the kinds' typed views in slice 3 of kno-6ae.
+    ///
+    /// # Errors
+    /// A bad text error for a text that is not values, or that breaks a statement rule; nothing changes.
+    ///
+    /// # Panics
+    /// For a snippet line or an unreadable statement (a misuse error).
+    pub fn set(&self, text: &ConfigText) -> Result<(), Error> {
+        self.edit(|core| {
+            let after = match core.statements[self.id].kind {
+                StatementKind::Directive | StatementKind::Extension => {
+                    core.statements[self.id].tree.start()
+                }
+                StatementKind::Set | StatementKind::Use => core.first_arg_token(self.id),
+                kind => misuse(format!(
+                    "set(): a {kind} has no set (a directive, an extension, a set or a use line)"
+                )),
+            };
+            edits::replace_values(core, self.id, after, text.as_str())
+        })
     }
 }
 
-handle!(
-    /// One value as written: a word, a string, a list, a slice, an index or a reference ($name).
+// ---- values
+
+live_handle!(
+    /// One value as written: a word, a string, a list, a slice, an index or a reference ($name). Its `set` keeps the
+    /// handle, which then reads as the new value's kind. Every member but `kind` and `is_detached` panics with a
+    /// detached error once an edit detached it.
     WrittenValue
 );
 
 impl WrittenValue {
-    fn node(&self) -> &crate::written::core::ValNode {
-        &self.g.core.values[self.id]
+    fn with<T>(&self, read: impl FnOnce(&Core, &crate::written::core::ValNode) -> T) -> T {
+        let state = self.g.lock();
+        read(&state.core, state.core.live_value(self.id))
     }
-    fn parsed(&self) -> &crate::written::core::Parsed {
-        &self.g.core.documents[self.node().doc].parsed
+    fn edit<T>(&self, change: impl FnOnce(&mut Core) -> Result<T, Error>) -> Result<T, Error> {
+        let mut state = self.g.lock();
+        state.core.live_value(self.id);
+        let mut core = state.core.clone();
+        let out = change(&mut core)?;
+        state.commit(core, None);
+        Ok(out)
     }
-    /// Its kind.
+    fn one(&self, id: Option<ValId>) -> Option<WrittenValue> {
+        id.map(|id| WrittenValue {
+            g: self.g.clone(),
+            id,
+        })
+    }
+    /// Its kind (also when detached): after a `set`, the new value's.
     pub fn kind(&self) -> ValueKind {
-        self.node().kind
+        self.g.lock().core.values[self.id].kind
+    }
+    /// Whether an edit detached it.
+    pub fn is_detached(&self) -> bool {
+        self.g.lock().core.value_detached(self.id)
     }
     /// Its exact text.
     pub fn text(&self) -> String {
-        self.parsed()
-            .text_of(self.node().vref.start, self.node().vref.end)
+        self.with(|core, v| {
+            core.documents[v.doc]
+                .parsed
+                .text_of(v.vref.start, v.vref.end)
+        })
     }
     /// Where it is written.
     pub fn place(&self) -> Place {
-        let path = self.g.core.documents[self.node().doc].path.clone();
-        Place::new(
-            path,
-            self.parsed()
-                .span_of(self.node().vref.start, self.node().vref.end),
-        )
+        self.with(|core, v| {
+            let doc = &core.documents[v.doc];
+            Place::new(&*doc.path, doc.parsed.span_of(v.vref.start, v.vref.end))
+        })
     }
     /// The statement it is written on.
     pub fn statement(&self) -> Statement {
-        Statement {
+        self.with(|_, v| Statement {
             g: self.g.clone(),
-            id: self.node().statement,
-        }
+            id: v.statement,
+        })
     }
     /// The list holding it, when it is an item.
     pub fn list(&self) -> Option<WrittenValue> {
-        self.node().list.map(|id| WrittenValue {
-            g: self.g.clone(),
-            id,
-        })
+        self.with(|_, v| self.one(v.list))
     }
     /// A list's items.
     pub fn items(&self) -> Vec<WrittenValue> {
-        many(&self.g, self.node().items.clone(), |g, id| WrittenValue {
-            g,
-            id,
-        })
+        self.with(|_, v| values(&self.g, v.items.iter().copied()))
     }
     /// A slice's or an index's name: a word or a reference.
     pub fn name_value(&self) -> Option<WrittenValue> {
-        self.node().name.map(|id| WrittenValue {
-            g: self.g.clone(),
-            id,
-        })
+        self.with(|_, v| self.one(v.name))
     }
     /// A slice's start bound.
     pub fn start(&self) -> Option<WrittenValue> {
-        self.node().start.map(|id| WrittenValue {
-            g: self.g.clone(),
-            id,
-        })
+        self.with(|_, v| self.one(v.start))
     }
     /// A slice's end bound.
     pub fn end(&self) -> Option<WrittenValue> {
-        self.node().end.map(|id| WrittenValue {
-            g: self.g.clone(),
-            id,
-        })
+        self.with(|_, v| self.one(v.end))
     }
     /// An index's bound.
     pub fn index(&self) -> Option<WrittenValue> {
-        self.node().index.map(|id| WrittenValue {
-            g: self.g.clone(),
-            id,
-        })
+        self.with(|_, v| self.one(v.index))
     }
     /// A reference's variable name, without its '$'.
     pub fn reference_name(&self) -> Option<String> {
-        (self.kind() == ValueKind::Reference).then(|| self.text()[1..].to_string())
+        self.with(|core, v| {
+            (v.kind == ValueKind::Reference).then(|| {
+                core.documents[v.doc]
+                    .parsed
+                    .text_of(v.vref.start, v.vref.end)[1..]
+                    .to_string()
+            })
+        })
     }
     /// A reference's declaration: the variable it binds to by where it is written; None when free.
     pub fn declaration(&self) -> Option<Variable> {
-        let name = self.reference_name()?;
-        let core = &self.g.core;
-        let doc = &core.documents[self.node().doc];
-        let mut s = Some(self.node().statement);
-        while let Some(at) = s {
-            let parent = core.statements[at].parent;
-            let items = match parent.and_then(|p| core.statements[p].block) {
-                Some(b) => &core.blocks[b].handles,
-                None => &core.blocks[doc.block].handles,
-            };
-            if let Some(pos) = items.iter().position(|&x| x == at) {
-                for &candidate in items[..pos].iter().rev() {
-                    let c = &core.statements[candidate];
-                    if c.kind == StatementKind::Set
-                        && core.variable_name(c.variable.unwrap()) == name
-                    {
-                        return Some(Variable {
-                            g: self.g.clone(),
-                            id: c.variable.unwrap(),
-                        });
-                    }
-                }
+        self.with(|core, v| {
+            if v.kind != ValueKind::Reference {
+                return None;
             }
-            if let Some(p) = parent {
-                if core.statements[p].kind == StatementKind::Snippet {
-                    for &param in &core.statements[p].parameters {
-                        if core.variable_name(param) == name {
-                            return Some(Variable {
-                                g: self.g.clone(),
-                                id: param,
-                            });
-                        }
-                    }
-                }
-            }
-            s = parent;
-        }
-        None
+            let text = core.documents[v.doc]
+                .parsed
+                .text_of(v.vref.start, v.vref.end);
+            declaration_of(core, self.id, &text[1..]).map(|id| Variable {
+                g: self.g.clone(),
+                id,
+            })
+        })
     }
     /// A reference's resolutions, one per copy.
     pub fn resolutions(&self) -> Vec<Resolution> {
-        let ids = self
-            .g
+        let w = {
+            let mut state = self.g.lock();
+            state.core.live_value(self.id);
+            state.worked()
+        };
+        let ids = w
             .binding
             .by_reference
             .get(&self.id)
             .cloned()
             .unwrap_or_default();
-        many(&self.g, ids, |g, id| Resolution { g, id })
+        snapshots(&self.g, &w, ids, |g, w, id| Resolution { g, w, id })
+    }
+
+    /// Replaces it with exactly one value and keeps this handle (spec 6.1, 6.6), which takes the new value's kind:
+    /// the same object stays where it was. A slice's or index's bound takes an integer word or a `$name`; a slice's
+    /// or index's name a word or a `$name`.
+    ///
+    /// # Errors
+    /// A bad text error for a text that is not one value of that place, or that breaks a statement rule; nothing
+    /// changes.
+    pub fn set(&self, text: &ConfigText) -> Result<(), Error> {
+        self.edit(|core| edits::set_value(core, self.id, text.as_str()))
+    }
+    /// Replaces it with values written as config text, separated by spaces on a line or by commas in a list (spec
+    /// 6.6); returns the new values. This handle detaches; blank text removes it.
+    ///
+    /// # Errors
+    /// A bad text error for a text that is not values of that place, or that breaks a statement rule; nothing
+    /// changes.
+    pub fn replace_with_text(&self, text: &ConfigText) -> Result<Vec<WrittenValue>, Error> {
+        let made = self.edit(|core| edits::replace_value(core, self.id, text.as_str()))?;
+        Ok(values(&self.g, made))
+    }
+    /// Removes it and its separator (spec 6.6); then it is detached.
+    ///
+    /// # Errors
+    /// A bad text error when that breaks a rule (a set line left with no value); nothing changes.
+    ///
+    /// # Panics
+    /// For a slice's or index's name, or its only bound (a misuse error); the text is unchanged.
+    pub fn remove(&self) -> Result<(), Error> {
+        self.edit(|core| edits::remove_value(core, self.id))
     }
 }
 
-handle!(
-    /// A variable: a set line's $name, a snippet's parameter or an override.
+// ---- variables
+
+live_handle!(
+    /// A variable: a set line's $name, a snippet's parameter or an override. A set variable is detached with its set
+    /// line, a parameter with its snippet line or alone; an override never.
     Variable
 );
 
 impl Variable {
-    fn node(&self) -> &crate::written::core::VarNode {
-        &self.g.core.variables[self.id]
+    fn with<T>(&self, read: impl FnOnce(&Core) -> T) -> T {
+        let state = self.g.lock();
+        state.core.live_variable(self.id);
+        read(&state.core)
     }
-    /// Its kind.
+    fn wins_where(
+        &self,
+        pick: impl Fn(&crate::written::bind::ResNode, Winner) -> bool,
+    ) -> Vec<Resolution> {
+        let w = {
+            let mut state = self.g.lock();
+            state.core.live_variable(self.id);
+            state.worked()
+        };
+        let me = Winner::Variable(self.id);
+        let ids: Vec<usize> = w
+            .binding
+            .reference_resolutions
+            .iter()
+            .copied()
+            .filter(|&r| pick(&w.binding.resolutions[r], me))
+            .collect();
+        snapshots(&self.g, &w, ids, |g, w, id| Resolution { g, w, id })
+    }
+    /// Its kind (also when detached).
     pub fn kind(&self) -> VariableKind {
-        self.node().kind
+        self.g.lock().core.variables[self.id].kind
+    }
+    /// Whether an edit detached it.
+    pub fn is_detached(&self) -> bool {
+        self.g.lock().core.variable_detached(self.id)
     }
     /// Its name, without '$'.
     pub fn name(&self) -> String {
-        self.g.core.variable_name(self.id)
+        self.with(|core| core.variable_name(self.id))
     }
     /// Where its $name is written; None for an override.
     pub fn place(&self) -> Option<Place> {
-        let line = self.node().line?;
-        let core = &self.g.core;
-        let doc = &core.documents[core.statements[line].doc];
-        let token = core.variable_token(self.id);
-        Some(Place::new(
-            doc.path.clone(),
-            doc.parsed.span_of(token, token + 1),
-        ))
+        self.with(|core| {
+            let line = core.variables[self.id].line?;
+            let doc = &core.documents[core.statements[line].doc];
+            let token = core.variable_token(self.id);
+            Some(Place::new(&*doc.path, doc.parsed.span_of(token, token + 1)))
+        })
     }
     /// A set variable's set line, or a parameter's snippet line.
     pub fn line(&self) -> Option<Statement> {
-        self.node().line.map(|id| Statement {
-            g: self.g.clone(),
-            id,
+        self.with(|core| {
+            core.variables[self.id].line.map(|id| Statement {
+                g: self.g.clone(),
+                id,
+            })
         })
     }
     /// The reference resolutions it wins, in walk order.
     pub fn wins(&self) -> Vec<Resolution> {
-        let me = Winner::Variable(self.id);
-        let ids: Vec<usize> = self
-            .g
-            .binding
-            .reference_resolutions
-            .iter()
-            .copied()
-            .filter(|&r| self.g.binding.resolutions[r].winner == Some(me))
-            .collect();
-        many(&self.g, ids, |g, id| Resolution { g, id })
+        self.wins_where(|r, me| r.winner == Some(me))
     }
     /// The reference resolutions where it is shadowed, in walk order.
     pub fn shadowed_at(&self) -> Vec<Resolution> {
-        let me = Winner::Variable(self.id);
-        let ids: Vec<usize> = self
-            .g
-            .binding
-            .reference_resolutions
-            .iter()
-            .copied()
-            .filter(|&r| self.g.binding.resolutions[r].shadowed.contains(&me))
-            .collect();
-        many(&self.g, ids, |g, id| Resolution { g, id })
+        self.wins_where(|r, me| r.shadowed.contains(&me))
+    }
+    /// A set variable's or parameter's rename (spec 6.7): its $name token only; references keep theirs and are bound
+    /// again by name. The handle stays. Moves to the kinds' typed views in slice 3 of kno-6ae.
+    ///
+    /// # Errors
+    /// A bad text error (E5002) when it would make a second set of the name in its block; nothing changes.
+    ///
+    /// # Panics
+    /// For an override (a misuse error: `set_override` changes it), or a name that is not a variable name (a misuse
+    /// error; [`is_variable_name`](crate::written::is_variable_name) checks first).
+    pub fn rename(&self, name: &str) -> Result<(), Error> {
+        let mut state = self.g.lock();
+        let kind = state.core.live_variable(self.id).kind;
+        if kind == VariableKind::Override {
+            misuse("rename(): an override has no rename (set_override changes it)".to_string());
+        }
+        check_variable_name(name);
+        let mut core = state.core.clone();
+        edits::rename_variable(&mut core, self.id, name)?;
+        state.commit(core, None);
+        Ok(())
+    }
+    /// A set variable's set (spec 6.7): replaces its set line's values, as that line's `set` does. Moves to the set
+    /// variable's typed view in slice 3 of kno-6ae.
+    ///
+    /// # Errors
+    /// A bad text error for a text that is not values, or an empty one (E5009); nothing changes.
+    ///
+    /// # Panics
+    /// For a parameter or an override (a misuse error).
+    pub fn set(&self, text: &ConfigText) -> Result<(), Error> {
+        let mut state = self.g.lock();
+        let node = state.core.live_variable(self.id);
+        if node.kind != VariableKind::Set {
+            misuse(format!(
+                "set(): a {} variable has no set (only a set variable)",
+                node.kind
+            ));
+        }
+        let line = node.line.expect("a set variable has a line");
+        let mut core = state.core.clone();
+        let after = core.first_arg_token(line);
+        edits::replace_values(&mut core, line, after, text.as_str())?;
+        state.commit(core, None);
+        Ok(())
     }
 }
 
-handle!(
+// ---- snapshots of the worked-out state
+
+snapshot!(
     /// One copy of a statement: the statement, and the steps that brought it there.
     Copy
 );
 
 impl Copy {
-    /// The statement.
+    /// The statement (a live handle).
     pub fn statement(&self) -> Statement {
         Statement {
             g: self.g.clone(),
-            id: self.g.binding.copies[self.id].statement,
+            id: self.w.binding.copies[self.id].statement,
         }
     }
     /// The steps that brought it there, innermost first.
     pub fn via(&self) -> &[Step] {
-        &self.g.binding.copies[self.id].via
+        &self.w.binding.copies[self.id].via
     }
 }
 
-handle!(
+snapshot!(
     /// An extension line's copy that splices files in: its specs and the files they matched.
     DocumentEdge
 );
@@ -593,16 +1056,17 @@ impl DocumentEdge {
     pub fn copy(&self) -> Copy {
         Copy {
             g: self.g.clone(),
-            id: self.g.binding.edges[self.id].copy,
+            w: self.w.clone(),
+            id: self.w.binding.edges[self.id].copy,
         }
     }
     /// The specs the extension gave.
     pub fn specs(&self) -> &[String] {
-        &self.g.binding.edges[self.id].specs
+        &self.w.binding.edges[self.id].specs
     }
     /// The resolved paths it splices in.
     pub fn targets(&self) -> &[String] {
-        &self.g.binding.edges[self.id].targets
+        &self.w.binding.edges[self.id].targets
     }
 }
 
@@ -615,14 +1079,14 @@ pub enum Resolved {
     Snippet(Statement),
 }
 
-handle!(
+snapshot!(
     /// What a reference or a use line resolves to at one copy.
     Resolution
 );
 
 impl Resolution {
     fn node(&self) -> &crate::written::bind::ResNode {
-        &self.g.binding.resolutions[self.id]
+        &self.w.binding.resolutions[self.id]
     }
     fn resolved(&self, w: Winner) -> Resolved {
         match w {
@@ -640,6 +1104,7 @@ impl Resolution {
     pub fn copy(&self) -> Copy {
         Copy {
             g: self.g.clone(),
+            w: self.w.clone(),
             id: self.node().copy,
         }
     }
@@ -664,37 +1129,43 @@ impl Resolution {
     }
     /// A reference resolution's winner's values as written.
     pub fn values(&self) -> Vec<WrittenValue> {
-        let ids: Vec<ValId> = self.node().values.clone();
-        many(&self.g, ids, |g, id| WrittenValue { g, id })
+        values(&self.g, self.node().values.iter().copied())
     }
 }
 
 /// The expansion (spec 6.10): every directive after variables, snippets and extensions, with the unreadable
-/// statements and the graph's diagnostics.
+/// statements and the graph's diagnostics. A snapshot of the graph when it was made.
 #[derive(Clone)]
-pub struct Expansion(pub(crate) Arc<GraphData>);
+pub struct Expansion {
+    g: GraphRef,
+    w: Arc<Worked>,
+}
 
 impl Expansion {
     /// The top-level directives.
     pub fn block(&self) -> ExpansionBlock {
         ExpansionBlock {
-            g: self.0.clone(),
-            id: self.0.expansion.top,
+            g: self.g.clone(),
+            w: self.w.clone(),
+            id: self.w.expansion.top,
         }
     }
     /// The top level's unreadable statements.
     pub fn unreadable(&self) -> Vec<UnreadableExpansion> {
-        many(&self.0, self.0.expansion.top_unreadable.clone(), |g, id| {
-            UnreadableExpansion { g, id }
-        })
+        snapshots(
+            &self.g,
+            &self.w,
+            self.w.expansion.top_unreadable.iter().copied(),
+            |g, w, id| UnreadableExpansion { g, w, id },
+        )
     }
     /// The graph's diagnostics.
     pub fn diagnostics(&self) -> &[LocatedDiagnostic] {
-        &self.0.diagnostics
+        &self.w.diagnostics
     }
 }
 
-handle!(
+snapshot!(
     /// A block of directive expansions.
     ExpansionBlock
 );
@@ -702,24 +1173,25 @@ handle!(
 impl ExpansionBlock {
     /// Its directive expansions, in order.
     pub fn items(&self) -> Vec<DirectiveExpansion> {
-        many(
+        snapshots(
             &self.g,
-            self.g.expansion.blocks[self.id].clone(),
-            |g, id| DirectiveExpansion { g, id },
+            &self.w,
+            self.w.expansion.blocks[self.id].iter().copied(),
+            |g, w, id| DirectiveExpansion { g, w, id },
         )
     }
 }
 
-handle!(
+snapshot!(
     /// One directive after expansion: its written directive, origin, values and block.
     DirectiveExpansion
 );
 
 impl DirectiveExpansion {
     fn node(&self) -> &crate::written::DirExpNode {
-        &self.g.expansion.directives[self.id]
+        &self.w.expansion.directives[self.id]
     }
-    /// The directive as written.
+    /// The directive as written (a live handle).
     pub fn written(&self) -> Statement {
         Statement {
             g: self.g.clone(),
@@ -735,34 +1207,38 @@ impl DirectiveExpansion {
         self.node()
             .values
             .iter()
-            .map(|&id| ExpandedValue::of(&self.g, id))
+            .map(|&id| ExpandedValue::of(&self.g, &self.w, id))
             .collect()
     }
     /// Its block, when written with one.
     pub fn block(&self) -> Option<ExpansionBlock> {
         self.node().block.map(|id| ExpansionBlock {
             g: self.g.clone(),
+            w: self.w.clone(),
             id,
         })
     }
     /// Its block's unreadable statements.
     pub fn unreadable(&self) -> Vec<UnreadableExpansion> {
-        many(&self.g, self.node().unreadable.clone(), |g, id| {
-            UnreadableExpansion { g, id }
-        })
+        snapshots(
+            &self.g,
+            &self.w,
+            self.node().unreadable.iter().copied(),
+            |g, w, id| UnreadableExpansion { g, w, id },
+        )
     }
 }
 
-handle!(
+snapshot!(
     /// A statement the expansion could not read at one copy.
     UnreadableExpansion
 );
 
 impl UnreadableExpansion {
     fn node(&self) -> &crate::written::UnrNode {
-        &self.g.expansion.unreadables[self.id]
+        &self.w.expansion.unreadables[self.id]
     }
-    /// The statement as written.
+    /// The statement as written (a live handle).
     pub fn written(&self) -> Statement {
         Statement {
             g: self.g.clone(),
@@ -789,7 +1265,7 @@ impl fmt::Debug for Expansion {
 
 #[derive(Clone)]
 enum ExpSource {
-    Graph(Arc<GraphData>),
+    Graph(GraphRef, Arc<Worked>),
     Copied(Arc<Vec<ExpNode>>),
 }
 
@@ -817,7 +1293,7 @@ impl PartialEq for ExpandedValue {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
             && match (&self.src, &other.src) {
-                (ExpSource::Graph(a), ExpSource::Graph(b)) => Arc::ptr_eq(a, b),
+                (ExpSource::Graph(_, a), ExpSource::Graph(_, b)) => Arc::ptr_eq(a, b),
                 (ExpSource::Copied(a), ExpSource::Copied(b)) => Arc::ptr_eq(a, b),
                 _ => false,
             }
@@ -837,9 +1313,9 @@ impl fmt::Display for ExpandedValue {
 }
 
 impl ExpandedValue {
-    pub(crate) fn of(g: &Arc<GraphData>, id: ExpId) -> Self {
+    pub(crate) fn of(g: &GraphRef, w: &Arc<Worked>, id: ExpId) -> Self {
         ExpandedValue {
-            src: ExpSource::Graph(g.clone()),
+            src: ExpSource::Graph(g.clone(), w.clone()),
             id,
         }
     }
@@ -862,7 +1338,7 @@ impl ExpandedValue {
 
     fn node(&self) -> &ExpNode {
         match &self.src {
-            ExpSource::Graph(g) => g.exp(self.id),
+            ExpSource::Graph(_, w) => &w.binding.exp[self.id],
             ExpSource::Copied(a) => &a[self.id],
         }
     }
@@ -874,9 +1350,9 @@ impl ExpandedValue {
         }
     }
 
-    fn graph(&self, member: &str) -> &Arc<GraphData> {
+    fn graph(&self, member: &str) -> (&GraphRef, &Arc<Worked>) {
         match &self.src {
-            ExpSource::Graph(g) => g,
+            ExpSource::Graph(g, w) => (g, w),
             ExpSource::Copied(_) => misuse(format!(
                 "{member}(): not available on a value given to an extension"
             )),
@@ -900,10 +1376,10 @@ impl ExpandedValue {
     /// # Panics
     /// For an override's value read on no line, or a value given to an extension (a misuse error).
     pub fn written(&self) -> WrittenValue {
-        let g = self.graph("written");
+        let (g, w) = self.graph("written");
         let node = self.node();
         if let Some(&first) = node.chain.first() {
-            if let Some(reference) = g.binding.resolutions[first].reference {
+            if let Some(reference) = w.binding.resolutions[first].reference {
                 return WrittenValue {
                     g: g.clone(),
                     id: reference,
@@ -917,15 +1393,17 @@ impl ExpandedValue {
     }
     /// The written value at the end of its chain; None for an override's.
     pub fn definition(&self) -> Option<WrittenValue> {
-        let g = self.graph("definition");
+        let (g, _) = self.graph("definition");
         self.node()
             .definition
             .map(|id| WrittenValue { g: g.clone(), id })
     }
     /// One resolution per variable step, the statement's own $name first.
     pub fn chain(&self) -> Vec<Resolution> {
-        let g = self.graph("chain");
-        many(g, self.node().chain.clone(), |g, id| Resolution { g, id })
+        let (g, w) = self.graph("chain");
+        snapshots(g, w, self.node().chain.iter().copied(), |g, w, id| {
+            Resolution { g, w, id }
+        })
     }
 
     fn wrong_kind(&self, wanted: &str) -> Error {
@@ -1044,8 +1522,11 @@ pub(crate) fn code_error(origin: &Origin, code: DiagnosticCode, detail: &str) ->
 fn _assert_send_sync() {
     fn is<T: Send + Sync>() {}
     is::<DocumentGraph>();
+    is::<Document>();
     is::<Statement>();
+    is::<WrittenValue>();
+    is::<Variable>();
+    is::<WrittenBlock>();
+    is::<Expansion>();
     is::<ExpandedValue>();
-    let _: Option<DocId> = None;
-    let _: Option<VarId> = None;
 }

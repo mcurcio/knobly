@@ -7,7 +7,10 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
-use knobly::io::{memory_source, DocumentSource, Files, LoadContext, PortError};
+use knobly::io::{
+    memory_source, memory_writer, DocumentSource, DocumentWriter, FileWrite, Files, LoadContext,
+    PortError, WriteError,
+};
 use knobly::rendered::{self, Directive, Rendered, RenderedBlock};
 use knobly::shared::{
     Code, DirectiveOrigin, LocatedDiagnostic, Origin, Override, Place, PlaceOrOverride, Step,
@@ -89,6 +92,8 @@ fn panic_group(payload: &(dyn std::any::Any + Send)) -> Option<&'static str> {
         Some("misuse error")
     } else if payload.is::<knobly::IndexOutOfRangeError>() {
         Some("index out of range")
+    } else if payload.is::<knobly::DetachedError>() {
+        Some("detached error")
     } else {
         None
     }
@@ -194,9 +199,8 @@ impl Adapter {
                     .as_str()
                     .to_string(),
             )),
-            "edit" | "save" => Err(Failure::Fault(format!(
-                "op not supported yet by the Rust binding: {op}"
-            ))),
+            "edit" => self.edit(request),
+            "save" => self.save(request),
             other => Err(Failure::Fault(format!("unknown op {other}"))),
         }
     }
@@ -303,6 +307,9 @@ fn thrown(e: &Error, a: &mut Adapter) -> Failure {
         }
         Error::Read(r) => {
             body.insert("paths".into(), json!(r.paths()));
+        }
+        Error::Save(e) => {
+            body.insert("paths".into(), json!(e.paths()));
         }
         _ => {}
     }
@@ -647,7 +654,7 @@ impl Adapter {
         let mut documents = Vec::new();
         for d in g.documents() {
             let id = self.keep(Obj::Document(d.clone()));
-            let syntax = self.dump_syntax(d.syntax());
+            let syntax = self.dump_syntax(&d.syntax());
             let block = self.block(&d.block());
             let included_by: Vec<Value> = d
                 .included_by()
@@ -810,5 +817,167 @@ impl Adapter {
             &d,
             graph.as_ref(),
         )))
+    }
+}
+
+/// A writer that records each batch it is handed (the protocol's save without disk).
+#[derive(Default)]
+struct RecordingWriter {
+    batches: std::sync::Mutex<Vec<Value>>,
+}
+
+impl DocumentWriter for RecordingWriter {
+    fn write(&self, files: &[FileWrite]) -> Result<(), WriteError> {
+        let batch: Vec<Value> = files
+            .iter()
+            .map(|f| json!([f.resolved_path, f.text]))
+            .collect();
+        self.batches.lock().unwrap().push(Value::Array(batch));
+        Ok(())
+    }
+}
+
+/// Every text an edit takes is config text: the driver's texts go through the binding's own text() (spec 6.9).
+fn config(args: &[Value], at: usize) -> Result<written::ConfigText, Failure> {
+    let text = args
+        .get(at)
+        .ok_or_else(|| Failure::Fault(format!("missing argument {at}")))?
+        .as_str()
+        .ok_or("a text argument")?;
+    Ok(written::text(text))
+}
+
+fn name_argument(args: &[Value], at: usize) -> Result<&str, Failure> {
+    args.get(at)
+        .ok_or_else(|| Failure::Fault(format!("missing argument {at}")))?
+        .as_str()
+        .ok_or_else(|| Failure::Fault("a name argument".into()))
+}
+
+fn no_member(name: &str) -> Failure {
+    Failure::Fault(format!("no member '{name}' on that object"))
+}
+
+impl Adapter {
+    /// The edit's result: the handles a member returned (their ids and texts).
+    fn handles(&mut self, made: Vec<Obj>) -> Value {
+        let mut out = Vec::new();
+        for obj in made {
+            let text = match &obj {
+                Obj::Statement(s) => s.text(),
+                Obj::Value(v) => v.text(),
+                _ => String::new(),
+            };
+            let id = self.keep(obj);
+            out.push(json!({"id": id, "text": text}));
+        }
+        json!({"handles": out})
+    }
+
+    /// A member by its spec name, in this binding's spelling, called on the object the id names.
+    fn edit(&mut self, request: &Value) -> Answer {
+        let target = self.find(str_arg(request, "target")?)?;
+        let name = str_arg(request, "member")?.replace(' ', "_");
+        let args: Vec<Value> = request
+            .get("args")
+            .and_then(Value::as_array)
+            .ok_or("no args")?
+            .clone();
+        let done: Result<Option<Vec<Obj>>, Error> = match (&target, name.as_str()) {
+            (Obj::Statement(s), "set") => s.set(&config(&args, 0)?).map(|()| None),
+            (Obj::Statement(s), "replace_with_text") => s
+                .replace_with_text(&config(&args, 0)?)
+                .map(|made| Some(made.into_iter().map(Obj::Statement).collect())),
+            (Obj::Statement(s), "remove") => s.remove().map(|()| None),
+            (Obj::Statement(s), "rename") => s.rename(name_argument(&args, 0)?).map(|()| None),
+            (Obj::Statement(s), "insert_before") => s
+                .insert_before(&config(&args, 0)?)
+                .map(|made| Some(made.into_iter().map(Obj::Statement).collect())),
+            (Obj::Statement(s), "insert_after") => s
+                .insert_after(&config(&args, 0)?)
+                .map(|made| Some(made.into_iter().map(Obj::Statement).collect())),
+            (Obj::Value(v), "set") => v.set(&config(&args, 0)?).map(|()| None),
+            (Obj::Value(v), "replace_with_text") => v
+                .replace_with_text(&config(&args, 0)?)
+                .map(|made| Some(made.into_iter().map(Obj::Value).collect())),
+            (Obj::Value(v), "remove") => v.remove().map(|()| None),
+            (Obj::Variable(v), "set") => {
+                if v.kind() != VariableKind::Set {
+                    return Err(no_member(&name));
+                }
+                v.set(&config(&args, 0)?).map(|()| None)
+            }
+            (Obj::Variable(v), "rename") => {
+                if v.kind() == VariableKind::Override {
+                    return Err(no_member(&name));
+                }
+                v.rename(name_argument(&args, 0)?).map(|()| None)
+            }
+            (Obj::Block(b), "insert_statements") => {
+                let index = args
+                    .first()
+                    .and_then(Value::as_i64)
+                    .ok_or("insert statements: the index is not an integer")?;
+                // A negative index is outside the block, as one past its end is.
+                let index = usize::try_from(index).unwrap_or(usize::MAX);
+                b.insert_statements(index, &config(&args, 1)?)
+                    .map(|made| Some(made.into_iter().map(Obj::Statement).collect()))
+            }
+            (Obj::Block(b), "add_statements") => b
+                .add_statements(&config(&args, 0)?)
+                .map(|made| Some(made.into_iter().map(Obj::Statement).collect())),
+            (Obj::Document(d), "replace_with_text") => {
+                d.replace_with_text(&config(&args, 0)?);
+                Ok(None)
+            }
+            (Obj::Graph(g), "set_override") => {
+                let absent = args.get(1).is_none_or(Value::is_null);
+                let text = if absent {
+                    None
+                } else {
+                    Some(config(&args, 1)?)
+                };
+                g.set_override(name_argument(&args, 0)?, text.as_ref())
+                    .map(|()| None)
+            }
+            _ => return Err(no_member(&name)),
+        };
+        match done {
+            Ok(Some(made)) => Ok(self.handles(made)),
+            Ok(None) => Ok(json!({})),
+            Err(e) => Err(thrown(&e, self)),
+        }
+    }
+
+    /// Without `disk`: the batches a recording writer got during one save. With `disk`: a save through a memory
+    /// writer over a new map holding `disk`, then the map, sorted by path.
+    fn save(&mut self, request: &Value) -> Answer {
+        let g = self.graph_of(str_arg(request, "graph")?)?;
+        if let Some(disk) = request.get("disk") {
+            let mut files = BTreeMap::new();
+            for (path, text) in disk.as_object().ok_or("disk")? {
+                files.insert(
+                    path.clone(),
+                    text.as_str().ok_or("a file's text")?.to_string(),
+                );
+            }
+            let files: Files = Arc::new(RwLock::new(files));
+            if let Err(e) = g.save(memory_writer(files.clone()).as_ref()) {
+                return Err(thrown(&e, self));
+            }
+            let out: Vec<Value> = files
+                .read()
+                .unwrap()
+                .iter()
+                .map(|(path, text)| json!([path, text]))
+                .collect();
+            return Ok(json!({"files": out}));
+        }
+        let writer = RecordingWriter::default();
+        if let Err(e) = g.save(&writer) {
+            return Err(thrown(&e, self));
+        }
+        let batches = writer.batches.into_inner().unwrap();
+        Ok(json!({"batches": batches}))
     }
 }

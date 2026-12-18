@@ -1249,3 +1249,26 @@ Readings and findings of the review fixes on the watch; each revisable, none the
 - **F10, Rust version hashed at load again.** The lazy `OnceLock` (P2-5) gave `GraphData` interior mutability, so
   clippy's `mutable_key_type` failed on every `HashMap<Directive, _>` (the conformance adapter's, and any program's).
   The version is hashed at load in Rust; the texts stay shared (`Arc<str>`), so P2-5's memory fix holds.
+
+## 2026-12-18, edits and save in the Rust binding (kno-6ae, slices 1, 2 and 4)
+
+Readings of spec 2.8, 4.2, 6.1 to 6.8 and the approved interface page (draft-v4) for the Rust crate; revisable.
+
+- **E1, the page is wrong (follows the spec).** The page gives `Statement::remove(&self)` and the directive's
+  `rename(&self, name)` no `Result`, after `api.json`, which lists no bad text error for either. Spec 2.8 ("An edit
+  that would nest the document past MAX_NESTING") says every edit but a document's `replace with text`, "`remove`
+  and `rename` included", re-parses the document and is refused with a bad text error (E2010) when it would nest past
+  the limit: a document already past it accepts only an edit that brings it back within it. C++ raises it from both.
+  So both return `Result<(), Error>` here. `api.json`'s error lists for statement `remove` and directive `rename`
+  miss `bad text error` (a spec line to file).
+- **E2, cost.** Every edit, `read` and `set override` runs on a clone of the graph's core and commits it as its last
+  step (design rule 2: a panic part way, knobly's own included, leaves the old state whole). The clone copies every
+  document's node arenas (each statement holds its syntax subtree), so an edit costs O(the graph's size), beside the
+  re-parse of its document. Fine for rasl's configs; a graph of many large files would want a per-document arena.
+- **E3, shape.** A handle holds its graph as `Arc<dyn Locked>`, a trait object, not `Arc<Shared>`: clippy's
+  `mutable_key_type` looks through `Arc<T>` for interior mutability (the lock) and would refuse every
+  `HashMap<Statement, _>` and `HashMap<Directive, _>` in a program (F10 above). A handle's `Hash` and `Eq` read only
+  the graph's address and its slot.
+- **E4, delivery.** Slices 1 (tracer) and 2 (every other edit) landed as one commit: the reconcile, the builder and
+  the splice they share are one port of `edits.hpp`, and the whole written corpus passed on the first run, so a
+  tracer-only commit would have listed 79 passing cases as expected failures.
