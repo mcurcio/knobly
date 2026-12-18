@@ -10,6 +10,19 @@
       {"what": "compare", "ref": "rendered.diff", "receiver": "before"}
     ]
   },
+  "watch": {
+    "file": "docs/site/pages/watching.md",
+    "first": [""],
+    "rows": [
+      {"what": "start a watch", "ref": "processor.watch", "receiver": "processor"},
+      {"what": "look now", "ref": "watch.check", "receiver": "watch"},
+      {"what": "end it", "ref": "watch.close", "receiver": "watch"},
+      {"what": "the callback form", "ref": "processor.watch each", "receiver": "processor"},
+      {"what": "wait for the callback form to end", "ref": "watcher.join", "receiver": "watcher"},
+      {"what": "a load's fingerprint", "ref": "document graph.version", "receiver": "graph"},
+      {"what": "the file system's notices", "ref": "file notices"}
+    ]
+  },
   "readers": {
     "file": "docs/site/pages/walking.md",
     "first": ["Reads"],

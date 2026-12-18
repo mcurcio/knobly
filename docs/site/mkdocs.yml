@@ -62,6 +62,7 @@ nav:
       - Variables, snippets and includes: variables.md
       - Diagnostics and your own checks: diagnostics.md
       - Walking, addresses and reloads: walking.md
+      - Watching files: watching.md
       - Sources and extensions: sources.md
       - The syntax tree: syntax.md
   - Language reference: language.md

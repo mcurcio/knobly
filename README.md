@@ -164,6 +164,7 @@ language.
 | change a config from a program and save it back | [Editing and saving](https://mcurcio.github.io/knobly/editing/) |
 | use variables, snippets and included files | [Variables, snippets and includes](https://mcurcio.github.io/knobly/variables/) |
 | report your own problems in a user's config | [Diagnostics and your own checks](https://mcurcio.github.io/knobly/diagnostics/) |
+| load the config again each time its files change | [Watching files](https://mcurcio.github.io/knobly/watching/) |
 | see how the three languages' APIs differ | [How the bindings differ](https://mcurcio.github.io/knobly/differences/) |
 | look up a language's full API | [TypeScript](ts/README.md), [Python](py/README.md), [C++](cpp/README.md) |
 

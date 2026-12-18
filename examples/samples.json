@@ -19,6 +19,9 @@
     "diff_reload": {"fixture": "fixtures/rasl/split"},
     "custom_source": {"fixture": null},
     "syntax_tree": {"fixture": null},
-    "highlight": {"fixture": null, "languages": ["ts"]}
+    "highlight": {"fixture": null, "languages": ["ts"]},
+    "watch": {"fixture": null},
+    "watch_each": {"fixture": null},
+    "watch_files": {"fixture": "examples/fixtures/watch"}
   }
 }
