@@ -610,11 +610,11 @@ TEST_CASE("each load takes the watch's own overrides; a set override on a handed
     const vw::watch watch = vw::processor({.source = source})
                                 .watch("main.conf", {.overrides = {{"p", vl::text("1")}}, .check_seconds = 1h});
     const vw::document_graph first = loaded(*watch.next());
-    CHECK(first.overrides().find("p")->view() == "1");
+    CHECK(std::string(first.overrides().find("p")->view()) == "1");
     first.set_override("p", vl::text("2"));
     source->set("main.conf", "x $p;\ny;\n");
     watch.check();
-    CHECK(loaded(*watch.next()).overrides().find("p")->view() == "1");
+    CHECK(std::string(loaded(*watch.next()).overrides().find("p")->view()) == "1");
     watch.close();
 }
 
