@@ -3,7 +3,7 @@
 // KNOBLY_API (or is a template, or a package-internal inline used only here). Slice W's port of the TypeScript
 // binding's written layer (frozen-m2.md section 4): core.hpp (the nodes), entry.hpp (entry rules), shape.hpp
 // (anatomy, shapes, names), edits.hpp (documents and edits), bind.hpp (the binding), host.hpp (the graph's own work),
-// then the public members.
+// answers.hpp and sha256.hpp (what a load asked, its version), watch.hpp (the watch), then the public members.
 #ifndef KNOBLY_DETAIL_WRITTEN_DEFINITIONS_HPP
 #define KNOBLY_DETAIL_WRITTEN_DEFINITIONS_HPP
 
@@ -22,5 +22,6 @@
 #include <knobly/detail/written/statements.hpp>
 #include <knobly/detail/written/values.hpp>
 #include <knobly/detail/written/variables.hpp>
+#include <knobly/detail/written/watch.hpp>
 
 #endif  // KNOBLY_DETAIL_WRITTEN_DEFINITIONS_HPP

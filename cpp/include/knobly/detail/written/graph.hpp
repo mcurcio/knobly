@@ -43,6 +43,9 @@ KNOBLY_API ::knobly::ordered_map<std::string, ::knobly::config_text> document_gr
     return detail::graph_of(*this)->override_texts;
 }
 
+/// The fingerprint of the answers its load got (spec 6.3, 6.11), fixed when the load ended.
+KNOBLY_API std::string document_graph::version() const { return detail::graph_of(*this)->load_version; }
+
 /// Sets, changes or (with no text) removes one override, through the check of an override.
 KNOBLY_API void document_graph::set_override(std::string_view name, std::optional<::knobly::config_text> text) const {
     detail::graph_core* graph = detail::graph_of(*this);

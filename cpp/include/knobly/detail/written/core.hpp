@@ -21,6 +21,7 @@
 
 #include <knobly/detail/arena.hpp>
 #include <knobly/detail/raise.hpp>
+#include <knobly/detail/written/answers.hpp>
 #include <knobly/support/view.hpp>
 #include <knobly/written.hpp>
 
@@ -338,6 +339,11 @@ struct graph_core : node {
     std::uint64_t version = 0;
     binding_core* binding = nullptr;  // the cache, held (one count); its version below
     std::uint64_t binding_version = 0;
+    /// What its load asked the source and the answers, in order (spec 6.11); recorded only while `loading`, then
+    /// handed to the load's result.
+    std::vector<answer> answers;
+    bool loading = false;
+    std::string load_version;  // the public version (spec 6.3): the answers' fingerprint, fixed when the load ends
 
     graph_core() = default;
     graph_core(const graph_core&) = delete;

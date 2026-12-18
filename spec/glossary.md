@@ -178,19 +178,19 @@ Python `X: TypeAlias = A | B | ...` over classes (so `isinstance(x, X)` works). 
 | `document source` | `DocumentSource` | `DocumentSource` | `document_source` |
 | `file write` | `FileWrite` | `FileWrite` | `file_write` |
 | `document writer` | `DocumentWriter` | `DocumentWriter` | `document_writer` |
-| `watched spec` | `WatchedSpec` | `WatchedSpec` | not yet built |
-| `notice targets` | `NoticeTargets` | `NoticeTargets` | not yet built |
-| `notify` | `Notify` | `Notify` | not yet built |
-| `notice handle` | `NoticeHandle` | `NoticeHandle` | not yet built |
-| `change notices` | `ChangeNotices` | `ChangeNotices` | not yet built |
+| `watched spec` | `WatchedSpec` | `WatchedSpec` | `watched_spec` |
+| `notice targets` | `NoticeTargets` | `NoticeTargets` | `notice_targets` |
+| `notify` | `Notify` | `Notify` | `notify` |
+| `notice handle` | `NoticeHandle` | `NoticeHandle` | `notice_handle` |
+| `change notices` | `ChangeNotices` | `ChangeNotices` | `change_notices` |
 | `fetch writer options` | `FetchWriterOptions` (`knobly/browser`) | keyword arguments | none |
 | `platform fetch` | the platform's own | none | none |
-| `notice kind` (kind list) | `NoticeKind` (as-const object and type) | `NoticeKind` (`StrEnum`) | not yet built |
+| `notice kind` (kind list) | `NoticeKind` (as-const object and type) | `NoticeKind` (`StrEnum`) | `notice_kind` (`enum class`) |
 | `memory source` (free function) | `memorySource` | `memory_source` | `memory_source` |
 | `memory writer` (free function) | `memoryWriter` | `memory_writer` | `memory_writer` |
 | `file source` (free function) | `fileSource` (`knobly/node`) | `file_source` (`knobly.files`) | `file_source` (`knobly::files`) |
 | `file writer` (free function) | `fileWriter` (`knobly/node`) | `file_writer` (`knobly.files`) | `file_writer` (`knobly::files`) |
-| `file notices` (free function) | `fileNotices` (`knobly/node`) | `file_notices` (`knobly.files`) | not yet built |
+| `file notices` (free function) | `fileNotices` (`knobly/node`) | `file_notices` (`knobly.files`) | `file_notices` (`knobly::files`) |
 | `fetch source` (free function) | `fetchSource` (`knobly/browser`) | none | none |
 | `fetch writer` (free function) | `fetchWriter` (`knobly/browser`) | none | none |
 | `check lost updates` (free function) | `checkLostUpdates` | `check_lost_updates` | `check_lost_updates` |
@@ -207,13 +207,13 @@ Python `X: TypeAlias = A | B | ...` over classes (so `isinstance(x, X)` works). 
 | `processor options` | `ProcessorOptions` | keyword arguments | `processor_options` |
 | `processor` | `Processor` | `Processor` | `processor` |
 | `abort signal` | the platform's own | none | none |
-| `watch listener` | `WatchListener` | `WatchListener` | not yet built |
-| `watch options` | `WatchOptions` | keyword arguments | not yet built |
-| `watch` | `Watch` | `Watch` | not yet built |
-| `watcher` | `Watcher` | `Watcher` | not yet built |
-| `watch event` | `WatchEvent` (union) | `WatchEvent` (union) | not yet built |
-| `loaded event` | `LoadedEvent` | `LoadedEvent` | not yet built |
-| `unreadable event` | `UnreadableEvent` | `UnreadableEvent` | not yet built |
+| `watch listener` | `WatchListener` | `WatchListener` | `watch_listener` |
+| `watch options` | `WatchOptions` | keyword arguments | `watch_options` |
+| `watch` | `Watch` | `Watch` | `watch` |
+| `watcher` | `Watcher` | `Watcher` | `watcher` |
+| `watch event` | `WatchEvent` (union) | `WatchEvent` (union) | `watch_event` (union) |
+| `loaded event` | `LoadedEvent` | `LoadedEvent` | `loaded_event` |
+| `unreadable event` | `UnreadableEvent` | `UnreadableEvent` | `unreadable_event` |
 | `document graph` | `DocumentGraph` | `DocumentGraph` | `document_graph` |
 | `document` | `Document` | `Document` | `document` |
 | `document edge` | `DocumentEdge` | `DocumentEdge` | `document_edge` |
@@ -255,7 +255,7 @@ Python `X: TypeAlias = A | B | ...` over classes (so `isinstance(x, X)` works). 
 | `value kind` (kind list) | `ValueKind` (as-const object and type) | `ValueKind` (`StrEnum`) | `value_kind` (`enum class`) |
 | `variable kind` (kind list) | `VariableKind` (as-const object and type) | `VariableKind` (`StrEnum`) | `variable_kind` (`enum class`) |
 | `unreadable reason` (kind list) | `UnreadableReason` (as-const object and type) | `UnreadableReason` (`StrEnum`) | `unreadable_reason` (`enum class`) |
-| `watch event kind` (kind list) | `WatchEventKind` (as-const object and type) | `WatchEventKind` (`StrEnum`) | not yet built |
+| `watch event kind` (kind list) | `WatchEventKind` (as-const object and type) | `WatchEventKind` (`StrEnum`) | `watch_event_kind` (`enum class`) |
 | `format diagnostic` (free function) | `formatDiagnostic` | `format_diagnostic` | `format_diagnostic` |
 | `make processor` (free function) | `knobly(...)` | `Processor(...)` | `processor(...)` |
 | `include` (free function) | `include` (`knobly/include`) | `include` (`knobly.include`) | `include` (`knobly::extensions`) |
