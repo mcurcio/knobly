@@ -20,8 +20,18 @@ export {
   SaveError,
   KnoblyError,
 } from "./gen/api/errors.js";
-export type { DocumentSource, DocumentWriter, FileWrite, LoadContext } from "./gen/api/io.js";
-export { PlaceKind, Severity, StepKind, WalkControl } from "./gen/api/kinds.js";
+export type {
+  ChangeNotices,
+  DocumentSource,
+  DocumentWriter,
+  FileWrite,
+  LoadContext,
+  NoticeHandle,
+  NoticeTargets,
+  Notify,
+  WatchedSpec,
+} from "./gen/api/io.js";
+export { NoticeKind, PlaceKind, Severity, StepKind, WalkControl } from "./gen/api/kinds.js";
 export { PROGRAM_CODE } from "./gen/api/limits.js";
 export type {
   Block,

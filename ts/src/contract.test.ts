@@ -145,6 +145,7 @@ describe("render (graph) on the public low level (spec 7.0)", () => {
       },
       documents: graph.documents,
       overrides: graph.overrides,
+      version: graph.version,
       diagnostics: graph.diagnostics,
       setOverride: (name, text) => graph.setOverride(name, text),
       read: () => graph.read(),
