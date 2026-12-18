@@ -118,10 +118,10 @@
     "rows": [
       {"what": "what every layer shares, and the ports", "ref": "layer: shared", "names": ["quote", "text", "config text", "memory source", "memory writer", "diagnostics", "knobly error", "document source", "place"]},
       {"what": "the syntax tree", "ref": "layer: syntax", "names": ["parse", "span of", "text of", "syntax", "token", "node", "token kind"]},
-      {"what": "the low level", "ref": "layer: written", "names": ["make processor", "format diagnostic", "document graph", "statement", "statement kind"]},
+      {"what": "the low level", "ref": "layer: written", "names": ["make processor", "format diagnostic", "document graph", "watch", "statement", "statement kind"]},
       {"what": "the rendered tree", "ref": "layer: rendered", "names": ["render", "rendered", "directive", "key rule"]},
       {"what": "the include extension", "ref": "module: include", "names": ["include"]},
-      {"what": "files on disk", "ref": "module: files", "names": ["file source", "file writer"]},
+      {"what": "files on disk", "ref": "module: files", "names": ["file source", "file writer", "file notices"]},
       {"what": "files over `fetch`", "ref": "module: fetch", "names": ["fetch source", "fetch writer"]},
       {"what": "highlighting, with no parser runtime", "ref": "module: highlight", "names": ["highlight", "highlight span", "highlight class"]}
     ]
@@ -137,6 +137,7 @@
       {"what": "`trait: index`", "ref": "trait: index", "last": ["the item at an index"]},
       {"what": "`trait: walk`", "ref": "trait: walk", "last": ["depth-first visit (spec 7.5)"]},
       {"what": "`trait: collect`", "ref": "trait: collect", "last": ["run reads, record a diagnostic error"]},
+      {"what": "`trait: join`", "ref": "trait: join", "last": ["wait until it has ended, and learn how: the listener's failure is raised"]},
       {"what": "`io: true`", "ref": "trait: io", "last": ["goes through a port"]},
       {"what": "`passed: keyword`", "ref": "trait: passed: keyword", "last": ["an argument named at the call"]},
       {"what": "`passed: option` (with the member's `options` record)", "ref": "trait: passed: option", "last": ["an optional setting"]},
@@ -148,6 +149,7 @@
       {"what": "`map`", "ref": "trait: map", "last": ["keyed, ordered"]},
       {"what": "`module` (`files`, `fetch`, `include`, `highlight`; the path is the emitter's `modules`)", "ref": "trait: module", "last": ["a module a binding may leave out (an adapter, or a MAY capability such as `highlight`), named for what it holds; all of one module is in one layer; a module the emitter leaves out does not exist there, nor its functions, concepts and kind lists"]},
       {"what": "what a binding leaves out (the emitter's `omit`, and any module it does not map)", "ref": "trait: omit", "last": ["exists in some bindings only (a left-out module takes its functions, concepts and kind lists with it)"]},
+      {"what": "what a binding has not built yet (the emitter's `unbuilt`)", "ref": "trait: unbuilt", "last": ["specified, and left out of that binding as an omitted name is until its work lands; the generated tables write \"not yet built\" in its cells"]},
       {"what": "a trait's own public names (the emitter's `trait_names`)", "ref": "trait: names", "last": ["a class or type a trait's idiom adds, public beside the concept with the trait"]},
       {"what": "a root error group's class (the emitter's `error_roots`)", "ref": "trait: error roots", "last": ["the root's base, or the language's own class (spec 2.8's and contract 4.2's generated tables)"]},
       {"what": "the argument type error's message (the emitter's `argument_type_message`; the schema keeps its rule and placeholders)", "ref": "trait: argument type message", "last": ["a whole sentence, because it names the language's own conversion and type words (spec 6.9's generated table)"]}

@@ -222,6 +222,29 @@
       "tag of": [],
       "doc": "what a walk's callback returns: skip passes over the item's block, stop ends the walk",
       "rationale": "the callback walk's idiom: TypeScript's walk takes a callback; Python's walk is a generator (break ends it, descend passes over a block), so the Python emitter omits this list"
+    },
+    "notice kind": {
+      "layer": "io",
+      "values": [
+        "finished",
+        "changed"
+      ],
+      "sort": "tag",
+      "tag of": [],
+      "doc": "what a change notice says: finished, a write finished (a file closed after writing, renamed into place, created or deleted), so the watch loads at once; changed, something changed and its writer may still be writing, so the watch waits until two looks agree"
+    },
+    "watch event kind": {
+      "layer": "written",
+      "values": [
+        "loaded",
+        "unreadable"
+      ],
+      "sort": "variant set",
+      "variants": {
+        "loaded": "loaded event",
+        "unreadable": "unreadable event"
+      },
+      "doc": "the kinds of watch event. More kinds may be added later: a program handles a kind it does not know (ignores it)"
     }
   },
   "keywords": [
@@ -655,6 +678,14 @@
       "params": [],
       "module": "files",
       "doc": "a document writer to the local filesystem, for one batch: it first calls check lost updates with each file's text on disk (a missing file holds no text), and writes nothing on a lost update; otherwise it writes each text, as UTF-8, to a temporary file beside its target (<name>.<random>.tmp), then renames each over its target in batch order. A failure while staging removes the temporaries and fails with nothing replaced; a failure while renaming can leave earlier files replaced, and removes the temporaries not yet renamed"
+    },
+    {
+      "name": "file notices",
+      "layer": "io",
+      "returns": "change notices",
+      "params": [],
+      "module": "files",
+      "doc": "change notices from the local filesystem's own notices: each start watches the directory of every target (not its subdirectories) and notifies for a name of interest, a file read, a file a path spec names or a glob would match. Where the platform cannot tell that a write finished, every notice is changed; where it has no notices, none come and the watch looks every check seconds"
     },
     {
       "name": "fetch source",
@@ -1437,6 +1468,95 @@
       "doc": "where files go: the program's port that commits one batch of files together"
     },
     {
+      "name": "watched spec",
+      "layer": "io",
+      "nature": "record",
+      "members": [
+        {
+          "name": "spec",
+          "member": "property",
+          "type": "text",
+          "doc": "the path spec, as the extension gave it, or the root path as the program gave it"
+        },
+        {
+          "name": "parent path",
+          "member": "property",
+          "type": "text",
+          "doc": "the resolved path of the file holding the extension line; empty for the root path"
+        }
+      ],
+      "doc": "one path spec the last load resolved, with the parent path it was resolved against: a change notices adapter watches the directory it names for files it would match"
+    },
+    {
+      "name": "notice targets",
+      "layer": "io",
+      "nature": "record",
+      "members": [
+        {
+          "name": "reads",
+          "member": "property",
+          "type": "text[]",
+          "order": "read order",
+          "doc": "every resolved path the last load read, failed reads included"
+        },
+        {
+          "name": "specs",
+          "member": "property",
+          "type": "watched spec[]",
+          "order": "resolve order",
+          "doc": "every path spec the last load resolved, failed ones included"
+        }
+      ],
+      "doc": "what the last load asked the document source: what a change notices adapter watches. It may watch more (a whole directory); a notice it gives for a file of no interest costs one look"
+    },
+    {
+      "name": "notify",
+      "layer": "io",
+      "nature": "callback",
+      "type": "function of notice kind to nothing",
+      "members": [],
+      "doc": "what a change notices adapter calls when something it watches changed, with what it can tell of the change. Callable from any thread, any number of times, also after its notice handle is closed (then it does nothing)"
+    },
+    {
+      "name": "notice handle",
+      "layer": "io",
+      "nature": "port",
+      "members": [
+        {
+          "name": "close",
+          "member": "method",
+          "params": [],
+          "returns": "nothing",
+          "doc": "stops the notices this start began; the watch calls it once, and a notify that comes after is ignored"
+        }
+      ],
+      "doc": "what a change notices start returns: the program's handle on the notices it began"
+    },
+    {
+      "name": "change notices",
+      "layer": "io",
+      "nature": "port",
+      "members": [
+        {
+          "name": "start",
+          "member": "method",
+          "params": [
+            {
+              "name": "targets",
+              "type": "notice targets"
+            },
+            {
+              "name": "notify",
+              "type": "notify"
+            }
+          ],
+          "returns": "notice handle",
+          "doc": "begins watching what targets names and calls notify on a change. The watch calls it after each load, starts the new notices before it closes the old, and keeps looking every check seconds whatever the notices do: a failure to start, or notices that never come, only make a change show later"
+        }
+      ],
+      "doc": "an optional port that tells a watch when something it watches may have changed, so the watch looks at once instead of at its next check. The watch's look through the document source stays the one judge of a change; notices only make it come sooner"
+    },
+    {
       "name": "fetch writer options",
       "layer": "io",
       "nature": "options",
@@ -1591,10 +1711,284 @@
           "io": true,
           "options": "load options",
           "doc": "reads the root file at path (resolved through the source as an included file's path spec is, so the root has one path in the graph) and every file its extension lines name, once each, repeating until nothing new is named, and returns the document graph. Never fails for anything in the text: those problems are diagnostics. Each override is by name without $, as config text, and is checked as set override checks it, in order, before any file is read. The read error's paths hold the root path"
+        },
+        {
+          "name": "watch",
+          "member": "method",
+          "params": [
+            {
+              "name": "root",
+              "type": "text"
+            },
+            {
+              "name": "overrides",
+              "type": "map of config text",
+              "optional": true,
+              "passed": "option"
+            },
+            {
+              "name": "check seconds",
+              "type": "number",
+              "optional": true,
+              "passed": "option"
+            },
+            {
+              "name": "signal",
+              "type": "abort signal",
+              "optional": true,
+              "passed": "option"
+            },
+            {
+              "name": "notices",
+              "type": "change notices",
+              "optional": true,
+              "passed": "option"
+            }
+          ],
+          "returns": "watch",
+          "errors": [
+            {
+              "group": "misuse error",
+              "when": "an override's name does not match the variable name pattern, or check seconds is not a finite number above 0"
+            },
+            {
+              "group": "argument type error",
+              "when": "root is not text, or an override's text is not config text"
+            },
+            "bad text error"
+          ],
+          "options": "watch options",
+          "doc": "starts a watch of the config whose root file is at root: the first event is its first load, and each later one comes when the files change. Nothing is read until the first event is asked for. Raises at once what load would raise for the overrides"
+        },
+        {
+          "name": "watch each",
+          "member": "method",
+          "params": [
+            {
+              "name": "root",
+              "type": "text"
+            },
+            {
+              "name": "on event",
+              "type": "watch listener"
+            },
+            {
+              "name": "overrides",
+              "type": "map of config text",
+              "optional": true,
+              "passed": "option"
+            },
+            {
+              "name": "check seconds",
+              "type": "number",
+              "optional": true,
+              "passed": "option"
+            },
+            {
+              "name": "signal",
+              "type": "abort signal",
+              "optional": true,
+              "passed": "option"
+            },
+            {
+              "name": "notices",
+              "type": "change notices",
+              "optional": true,
+              "passed": "option"
+            }
+          ],
+          "returns": "watcher",
+          "errors": [
+            {
+              "group": "misuse error",
+              "when": "an override's name does not match the variable name pattern, or check seconds is not a finite number above 0"
+            },
+            {
+              "group": "argument type error",
+              "when": "root is not text, or an override's text is not config text"
+            },
+            "bad text error"
+          ],
+          "options": "watch options",
+          "doc": "starts a watch, as watch does, and runs it for the program, calling on event with each event. Its source and notices are called where the watcher runs, so they must be safe to call from there"
         }
       ],
-      "doc": "what loads documents: made with a document source and extensions, it loads any number of times; load is its only operation",
+      "doc": "what loads documents: made with a document source and extensions, it loads any number of times. It is the one maker of document graphs",
       "rationale": "owner, 2026-10-29"
+    },
+    {
+      "name": "abort signal",
+      "layer": "written",
+      "nature": "named type",
+      "is": "native",
+      "members": [],
+      "doc": "the platform's abort signal: aborting it ends a watch with the platform's abort error",
+      "rationale": "a binding whose platform has no abort signal leaves it out (Language.omit), and with it the watch option typed by it (Model._member_languages): close from another thread is the way to end a watch there"
+    },
+    {
+      "name": "watch listener",
+      "layer": "written",
+      "nature": "callback",
+      "io": true,
+      "type": "function of watch event to nothing",
+      "members": [],
+      "doc": "the program's function a watcher calls with each watch event, one at a time, never two at once; where the binding's input and output are asynchronous it may return a promise, which is awaited before the next look. Raising an error ends the watcher with that error"
+    },
+    {
+      "name": "watch options",
+      "layer": "written",
+      "nature": "options",
+      "members": [
+        {
+          "name": "overrides",
+          "member": "property",
+          "type": "map of config text",
+          "optional": true,
+          "doc": "the overrides every load of the watch takes, as load's; checked when the watch is made"
+        },
+        {
+          "name": "check seconds",
+          "member": "property",
+          "type": "number",
+          "optional": true,
+          "doc": "how long the watch waits between looks, in seconds: a finite number above 0; default 0.5"
+        },
+        {
+          "name": "signal",
+          "member": "property",
+          "type": "abort signal",
+          "optional": true,
+          "doc": "aborting it ends the watch: the iteration fails with the abort error"
+        },
+        {
+          "name": "notices",
+          "member": "property",
+          "type": "change notices",
+          "optional": true,
+          "doc": "change notices that make a look come sooner; without them the watch looks every check seconds"
+        }
+      ],
+      "doc": "the options watch and watch each take"
+    },
+    {
+      "name": "watch",
+      "layer": "written",
+      "nature": "handle",
+      "members": [
+        {
+          "name": "iterate",
+          "member": "method",
+          "params": [],
+          "returns": "watch event[]",
+          "trait": "iterate",
+          "io": true,
+          "order": "as they happen",
+          "doc": "the watch events, one each time the state the source shows differs from the last event sent: the first is the first load. Each step looks again through the document source and waits for a change, a notice, check, close or the next check; nothing queues, so an event always holds the files as they are when it is asked for. Ends once the watch is closed"
+        },
+        {
+          "name": "check",
+          "member": "method",
+          "params": [],
+          "returns": "nothing",
+          "doc": "looks again now, without waiting for the next check or a notice; a changed answer is loaded at once. Safe from any thread, and while another waits for the next event"
+        },
+        {
+          "name": "close",
+          "member": "method",
+          "params": [],
+          "returns": "nothing",
+          "doc": "ends the watch: a step waiting for the next event ends at once, a load in progress finishes first and sends nothing, and no event comes after. Safe at any time, from any thread and more than once; ending an iteration early calls it"
+        }
+      ],
+      "doc": "a running loop that hands the program a new load each time the files change. It looks again through the document source, asking the same questions the last load asked, and loads again only when an answer differs: when a check or a finished notice asked for the look, at once; otherwise when two looks in a row agree, so a save caught half done is not handed over"
+    },
+    {
+      "name": "watcher",
+      "layer": "written",
+      "nature": "handle",
+      "members": [
+        {
+          "name": "check",
+          "member": "method",
+          "params": [],
+          "returns": "nothing",
+          "doc": "looks again now, as the watch's check does. Safe from any thread"
+        },
+        {
+          "name": "close",
+          "member": "method",
+          "params": [],
+          "returns": "nothing",
+          "doc": "ends the watcher, as the watch's close does; called from inside the listener it only asks, and the listener's call returns first. Safe at any time and more than once"
+        },
+        {
+          "name": "join",
+          "member": "method",
+          "params": [],
+          "returns": "nothing",
+          "trait": "join",
+          "io": true,
+          "doc": "waits until the watcher has ended, and then raises the error the listener raised, if any"
+        }
+      ],
+      "doc": "a watch that knobly runs, calling the program's listener with each event: the pull loop of a watch, run for the program. A listener that raises ends it"
+    },
+    {
+      "name": "watch event",
+      "layer": "written",
+      "nature": "record",
+      "members": [
+        {
+          "name": "kind",
+          "member": "property",
+          "type": "watch event kind",
+          "doc": "which event it is"
+        }
+      ],
+      "variants": [
+        "loaded event",
+        "unreadable event"
+      ],
+      "kind list": "watch event kind",
+      "doc": "what a watch hands over: the state the source shows now. More kinds may be added: a program handles a kind it does not know"
+    },
+    {
+      "name": "loaded event",
+      "layer": "written",
+      "nature": "record",
+      "variant of": "watch event",
+      "kind": "loaded",
+      "members": [
+        {
+          "name": "graph",
+          "member": "property",
+          "type": "document graph",
+          "doc": "the new load: a graph made as load makes one, with the watch's overrides. Problems in the files are its diagnostics"
+        }
+      ],
+      "match args": [
+        "graph"
+      ],
+      "doc": "the files loaded: the first load, or a load whose answers differ from the last event's"
+    },
+    {
+      "name": "unreadable event",
+      "layer": "written",
+      "nature": "record",
+      "variant of": "watch event",
+      "kind": "unreadable",
+      "members": [
+        {
+          "name": "error",
+          "member": "property",
+          "type": "read error",
+          "doc": "why the root could not be loaded: its paths name the root path"
+        }
+      ],
+      "match args": [
+        "error"
+      ],
+      "doc": "the root file could not be resolved to one file or read; sent once, however long it stays so"
     },
     {
       "name": "document graph",
@@ -1618,6 +2012,12 @@
           "member": "property",
           "type": "map of config text",
           "doc": "the overrides by name, without $, each the config text the program gave, in order; never saved. Change them with set override"
+        },
+        {
+          "name": "version",
+          "member": "property",
+          "type": "text",
+          "doc": "the fingerprint of this load: the SHA-256, in lowercase hex, of every answer the document source gave the load, in the order the load asked. Two loads that got the same answers have the same version. Fixed when the graph is loaded: edits, read and save leave it alone"
         },
         {
           "name": "set override",

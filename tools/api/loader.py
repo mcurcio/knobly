@@ -31,7 +31,7 @@ import json
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
 REPO = Path(__file__).resolve().parent.parent.parent
 SCHEMA = REPO / "spec" / "schema"
@@ -429,6 +429,7 @@ class Param:
     optional: bool = False
     passed: str = "position"  # position | keyword | option (each emitter's form: spec/codegen.md section 3)
     doc: str = ""
+    languages: Tuple[str, ...] = ()  # the bindings that have it (Model._member_languages)
 
 
 @dataclass
@@ -447,6 +448,7 @@ class Member:
     doc: str = ""
     when: Dict[str, str] = field(default_factory=dict)  # error group -> why this member raises it (else the group's raised when)
     derived: bool = False  # a record's property worked out from its other properties: no constructor takes it, none stores it
+    languages: Tuple[str, ...] = ()  # the bindings that have it (Model._member_languages)
 
 
 TRAITS = closed("member", "properties", "trait")
@@ -519,6 +521,10 @@ class Language:
     # What the glossary says of a concept or kind list the binding leaves out, given (name, nature): "none" unless the
     # idiom stands in for it (Python's options records are keyword arguments).
     omitted_as: Callable[[str, str], str] = lambda name, nature: "none"
+    # What the spec specifies and this binding has not built yet: concepts, kind lists and free functions by name, and
+    # members as "concept.member". Each is left out of the binding as an omitted one is (a member from its concept), and
+    # the docs tables write "not yet built" in its cell. The loader refuses a name the schema does not define.
+    unbuilt: FrozenSet[str] = frozenset()
     # Public names a trait's idiom adds in this language, as (module, identifier, what): Python's collect trait is a
     # context manager class, `Collecting`, beside the concept that has it.
     trait_names: Callable[["Model"], List[Tuple[str, str, str]]] = lambda model: []
@@ -578,6 +584,7 @@ class Concept:
     doc: str = ""
     template: Optional[str] = None  # named type: its form, '{text}' standing for any text
     equal_by: Optional[str] = None  # the member whose values decide equality; None: a handle's identity, a record's members
+    io: bool = False  # a callback the program may make asynchronous where the binding's I/O is (spec/codegen.md section 3)
 
     @property
     def is_union(self) -> bool:
@@ -644,6 +651,7 @@ class Function:
     options: Optional[str] = None
     doc: str = ""
     when: Dict[str, str] = field(default_factory=dict)  # error group -> why this function raises it (else the group's raised when)
+    languages: Tuple[str, ...] = ()  # the bindings that have it: its module mapped, and not unbuilt
 
 
 @dataclass
@@ -707,7 +715,8 @@ class Model:
                     words(v)
             module = raw.get("module")
             have = tuple(k for k, lang in self.languages.items()
-                         if not lang.omit(name, "kind list") and (module is None or module in lang.modules))
+                         if not lang.omit(name, "kind list") and name not in lang.unbuilt
+                         and (module is None or module in lang.modules))
             self.kinds.append(KindList(name, raw["layer"], values, raw["sort"], dict(raw.get("variants", {})),
                                        list(raw.get("tag of", [])), from_grammar, have, raw.get("doc", ""), module))
         self.kind = {k.name: k for k in self.kinds}
@@ -774,6 +783,7 @@ class Model:
         for c in raw_concepts:
             self.concepts.append(self._concept(c))
         self.concept = {c.name: c for c in self.concepts}
+        self._member_languages()
         self.functions = [self._function(f) for f in api["free functions"]]
 
         self.severities = {str(k): str(v) for k, v in diagnostics["severities"].items()}
@@ -863,14 +873,41 @@ class Model:
                                   bool(m.get("derived"))))
         module = c.get("module")
         have = tuple(k for k, lang in self.languages.items()
-                     if not lang.omit(c["name"], c["nature"]) and (module is None or module in lang.modules))
+                     if not lang.omit(c["name"], c["nature"]) and c["name"] not in lang.unbuilt
+                     and (module is None or module in lang.modules))
         return Concept(
             c["name"], c["layer"], c["nature"], members, c.get("variant of"), c.get("kind"), list(c.get("variants", [])),
             c.get("kind list"), list(c.get("except", [])),
             self.parse(c["extends"], f"{where} extends") if "extends" in c else None, tps, list(c.get("match args", [])),
             have, module, c.get("is"), bool(c.get("brand")), c.get("pattern"),
             self.parse(c["type"], f"{where} type") if "type" in c else None, c.get("doc", ""), c.get("template"),
-            c.get("equal by"))
+            c.get("equal by"), bool(c.get("io")))
+
+    def _member_languages(self) -> None:
+        """Which bindings have each member and parameter: every binding that has its concept, but one that has not built
+        the member yet (Language.unbuilt), or that lacks a native type the member or parameter names (a native type is
+        the platform's own, so a binding without it has no member or parameter of that type). A member or parameter
+        that no binding given to this model has is left out of the model, so an emitter rendering one binding never
+        meets it; a model of several bindings keeps it, and the docs tables read its languages."""
+
+        def lacks_native(t: Type, key: str) -> bool:
+            return any(n in self.concept and self.concept[n].is_ == "native" and key not in self.concept[n].languages
+                       for n in t.names())
+
+        self.member_names = {f"{c.name}.{m.name}" for c in self.concepts for m in c.members}  # dropped ones too
+        for c in self.concepts:
+            kept: List[Member] = []
+            for m in c.members:
+                m.languages = tuple(k for k in c.languages
+                                    if f"{c.name}.{m.name}" not in self.languages[k].unbuilt and not lacks_native(m.type, k))
+                for p in m.params:
+                    p.languages = tuple(k for k in m.languages if not lacks_native(p.type, k))
+                if c.languages and not m.languages:
+                    continue
+                if m.languages:
+                    m.params = [p for p in m.params if p.languages]
+                kept.append(m)
+            c.members = kept
 
     def _group(self, g: dict) -> ErrorGroup:
         words(g["name"])  # a group whose name holds a grammar word ('index out of range') is no type name: see _known
@@ -890,8 +927,14 @@ class Model:
             of = f["factory"]["of"]
             factory = {"of": of, **{k: lang.factory_forms.get(of, "constructor") for k, lang in self.languages.items()}}
         errors, when = raises(f.get("errors", []))
-        return Function(f["name"], f["layer"], self._params(f.get("params", []), where, ()), self.parse(f["returns"], where),
-                        errors, factory, f.get("module"), f.get("options"), f.get("doc", ""), when)
+        module = f.get("module")
+        have = tuple(k for k, lang in self.languages.items()
+                     if f["name"] not in lang.unbuilt and (module is None or module in lang.modules))
+        params = self._params(f.get("params", []), where, ())
+        for p in params:
+            p.languages = have
+        return Function(f["name"], f["layer"], params, self.parse(f["returns"], where),
+                        errors, factory, module, f.get("options"), f.get("doc", ""), when, have)
 
     def _code(self, c: dict) -> Code:
         if not re.fullmatch(r"[A-Z][0-9]{4}", c["code"]):
@@ -965,6 +1008,8 @@ class Model:
                 raise SchemaError(f"{where}: a named type is 'text' or 'native'")
             if c.nature == "callback" and (c.callback is None or c.callback.form != "function"):
                 raise SchemaError(f"{where}: a callback's type is a function type")
+            if c.io and c.nature != "callback":
+                raise SchemaError(f"{where}: only a callback is marked io")
             self._members_distinct(c)
             if c.equal_by is not None and c.equal_by not in {m.name for m in c.members}:
                 raise SchemaError(f"{where}: 'equal by' {c.equal_by!r} is none of its members")
@@ -1060,7 +1105,13 @@ class Model:
     def _languages(self) -> None:
         """Each emitter's own facts name only what the schema has, and leave out nothing a member it keeps still uses."""
         made = {f.factory["of"] for f in self.functions if f.factory is not None}
+        defined = ({c.name for c in self.concepts} | {k.name for k in self.kinds} | {f.name for f in self.functions}
+                   | self.member_names)
         for key, lang in self.languages.items():
+            unknown_unbuilt = sorted(lang.unbuilt - defined)
+            if unknown_unbuilt:
+                raise SchemaError(f"{key} emitter: unbuilt names {', '.join(map(repr, unknown_unbuilt))}, which the schema "
+                                  "does not define (Language.unbuilt)")
             for name in lang.error_roots:
                 if name not in self.group:
                     raise SchemaError(f"{key} emitter: error_roots names {name!r}, which is no error group")
@@ -1100,7 +1151,9 @@ class Model:
                     if v in gone:
                         raise SchemaError(f"{key} emitter leaves out {v!r}, a variant of {c.name!r}")
                 for m in c.members:
-                    for t in [m.type] + [p.type for p in m.params]:
+                    if key not in m.languages:
+                        continue
+                    for t in [m.type] + [p.type for p in m.params if key in p.languages]:
                         uses(t, f"concept {c.name!r}, member {m.name!r}")
             for f in self.functions:
                 if self.function_module(f, key) is not None:
@@ -1227,6 +1280,8 @@ class Model:
         by_name: Dict[str, str] = {}
         by_concept: Dict[Tuple[str, str], str] = {}
         for c in self.concepts:
+            if c.name in language.unbuilt:
+                continue  # the binding's adapter is sent nothing it has not built
             for m in self.all_members(c):
                 by_name[m.name] = language.function_case(m.name)
                 if language.member_spelling is not None and lang in c.languages:
@@ -1254,10 +1309,13 @@ class Model:
         return self.module(c.layer, language.sep)
 
     def function_module(self, f: Function, lang: str) -> Optional[str]:
-        """The function's import path in ``lang``; None when it lives in an adapter module the binding does not have."""
+        """The function's import path in ``lang``; None when the binding does not have it (an adapter module it leaves
+        out, or a function it has not built yet)."""
         language = self.languages[lang]
+        if lang not in f.languages:
+            return None
         if f.module is not None:
-            return f"{self.package}{language.sep}{language.modules[f.module]}" if f.module in language.modules else None
+            return f"{self.package}{language.sep}{language.modules[f.module]}"
         return self.module(f.layer, language.sep)
 
     def constructed(self, c: Concept, lang: str) -> bool:
@@ -1516,6 +1574,7 @@ def planted(api: dict, diagnostics: dict, protocol: dict, languages: Sequence[La
         "a derived property off a record": "only a record's property may be derived",
         "a root without a class": "must give it one of",
         "a language leaves out a used concept": "still uses",
+        "an unbuilt name the schema lacks": "unbuilt names 'no such concept'",
         "an unknown module": "is not one of",
         "a module in two layers": "free function 'text of': module 'fetch' is in the io layer",
         "a member spells its class": "spells its class's name",
@@ -1538,6 +1597,7 @@ def planted(api: dict, diagnostics: dict, protocol: dict, languages: Sequence[La
     lang_plants = {
         "a root without a class": replace(first, error_roots={k: v for k, v in first.error_roots.items() if k != "misuse error"}),
         "a language leaves out a used concept": replace(first, omit=lambda name, nature: name == "source span"),
+        "an unbuilt name the schema lacks": replace(first, unbuilt=frozenset({"no such concept"})),
         "an unknown module": replace(first, modules={**first.modules, "network": "net"}),
         # written::list's inherited member 'list' spelled as its class (C++ would read it as the constructor's name).
         "a member spells its class": replace(first, type_case=snake, member_spelling=lambda cls, member: snake(member)),

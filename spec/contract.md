@@ -237,6 +237,7 @@ import paths):
 | `memory writer` | document writer | `memoryWriter(files)` from `knobly` | `memory_writer(files)` from `knobly` | `memory_writer(files)` from `knobly` |
 | `file source` | document source | `fileSource()` from `knobly/node` | `file_source()` from `knobly.files` | `file_source()` from `knobly::files` |
 | `file writer` | document writer | `fileWriter()` from `knobly/node` | `file_writer()` from `knobly.files` | `file_writer()` from `knobly::files` |
+| `file notices` | change notices | `fileNotices()` from `knobly/node` | not yet built | not yet built |
 | `fetch source` | document source | `fetchSource(fetch)` from `knobly/browser` | none | none |
 | `fetch writer` | document writer | `fetchWriter(fetch, options)` from `knobly/browser` | none | none |
 <!-- end generated -->
@@ -256,7 +257,29 @@ import paths):
 Conformance: none shared (the adapters use `memory source` throughout; L4 has no shared cases yet, and spec 9 lists
 the adapters as tested per binding).
 
-## 6. What this page does not cover
+## 6. The watch in each binding
+
+The watch (spec 6.11) and its notices (spec 4.4) in each binding's own idiom. The generated tables (the glossary's,
+section 5's) list TypeScript, Python and C++ from the schema and write "not yet built" where a binding's work has
+not landed; this table is the one home of every binding's spelling, Rust included, which has no emitter yet.
+
+| Spec | TypeScript | Python | C++ | Rust |
+|---|---|---|---|---|
+| `processor.watch (root, options)` | `processor.watch(root, { overrides, checkSeconds, notices, signal })` returns `Watch` | `processor.watch(root, *, overrides=None, check_seconds=0.5, notices=None)` returns `Watch` | `processor.watch(root, watch_options)`, `check_seconds` a `std::chrono` duration, returns `watch` | `processor.watch(root, WatchOptions)` returns `Result<Watch, Error>`; `check_seconds` a `std::time::Duration` |
+| pull the events | `for await (const event of watch)`: `Watch` is `AsyncIterable<WatchEvent>` | `for event in watch`: blocks; `with watch:` closes it | `std::optional<watch_event> next()`: blocks; empty once closed | `Watch: Iterator<Item = WatchEvent> + Send`; `None` once closed |
+| `check ()`, `close ()` | `watch.check()`, `watch.close()`; `break` closes | `watch.check()`, `watch.close()`, each from any thread | `check()`, `close()`, each from any thread; the destructor closes (precondition: no thread inside `next()`) | `watch.handle()`: a `WatchHandle: Send + Sync + Clone` with `check()` and `close()`; dropping the `Watch` closes it |
+| abort | `signal: AbortSignal`: the step rejects with an `AbortError` | none: `close()` from another thread | none: `close()` from another thread | none: `close()` through the handle |
+| `processor.watch each (root, on event, options)` | `processor.watchEach(root, onEvent, options?)` returns `Watcher`; `onEvent` may be async (awaited) | `processor.watch_each(root, on_event, *, ...)` returns `Watcher`; `on_event` runs on one knobly thread | `processor.watch_each(root, on_event, watch_options)` returns `watcher`; one knobly thread | `processor.watch_each(root, on_event, WatchOptions)` returns `Result<Watcher, Error>`; one knobly thread |
+| `watcher.join` | `watcher.done: Promise<void>`, which rejects with the listener's error | `watcher.join(timeout=None)`, which re-raises the listener's exception | `watcher.wait()`, which rethrows it (held as `std::exception_ptr`) | `watcher.join() -> Result<(), WatchError>`; a panic is caught (`catch_unwind`) and is an error variant |
+| `watch event` | `WatchEvent = LoadedEvent \| UnreadableEvent`, on `kind` (`WatchEventKind`) | `LoadedEvent(graph)`, `UnreadableEvent(error)`, for `match` (keep a `case _:` arm) | the generated union: `kind()`, `as<V>()`, `visit(f)` (a later new kind breaks an exhaustive visit: a stated cost) | `#[non_exhaustive] enum WatchEvent { Loaded(DocumentGraph), Unreadable(ReadError) }` |
+| `graph.version` | `graph.version` | `graph.version` | `graph.version()` | `graph.version()` |
+| `change notices` | `ChangeNotices` (`start(targets, notify)` returns `NoticeHandle`) | `ChangeNotices` Protocol | the abstract `change_notices` | the trait `ChangeNotices` |
+| `file notices ()` | `fileNotices()` from `knobly/node` | `file_notices()` from `knobly.files`, with the extra `knobly[watch]` | `file_notices()` from `knobly::files` | `knobly::files::file_notices()`, behind the cargo feature `watch` |
+
+The callback form's name is one spec name, `watch each`, in every binding, rather than an overload of `watch`: Rust has
+no overloads, and the schema gives each member one name (spec/codegen.md section 3).
+
+## 7. What this page does not cover
 
 - Error values for languages without exceptions, and cancellation: the proposals in spec 2.8 and 4.1 stand.
 - Invalid UTF-8 in a binding whose strings are bytes: spec 2.1's proposal stands.

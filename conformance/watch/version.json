@@ -1,0 +1,226 @@
+{
+  "$comment": "Shared version cases (spec 6.11): graph.version is the SHA-256, as lowercase hex, of the load's answers in the order it asked, encoded as spec 6.11 says. Hand-derived from that rule, never from a binding. 'loads': a memory source over 'files', the root path, the extensions turned on ('include'), the answers the load asks in order, and its version. 'answers': answer lists alone (failures, sorting, a lone surrogate) with the version each gives. In an answer, 'paths' null or 'text' null means failed; 'paths' are listed as the source might return them, and the encoding sorts them by code point. Not run by the conformance driver: each binding's tests read this file.",
+  "loads": [
+    {
+      "name": "one-file",
+      "files": {
+        "main.conf": "x 1;\n"
+      },
+      "root": "main.conf",
+      "extensions": [],
+      "answers": [
+        {
+          "ask": "resolve",
+          "spec": "main.conf",
+          "parent path": "",
+          "paths": [
+            "main.conf"
+          ]
+        },
+        {
+          "ask": "read",
+          "path": "main.conf",
+          "text": "x 1;\n"
+        }
+      ],
+      "version": "5e6aa766d5b7759d6cdf5a0c701e197d03464a4177e84c1e2693d7283f337022"
+    },
+    {
+      "name": "include-and-glob",
+      "files": {
+        "main.conf": "@include \"a.conf\";\n@include \"parts/*.conf\";\n",
+        "a.conf": "a 1;\n",
+        "parts/y.conf": "y;\n",
+        "parts/x.conf": "x;\n"
+      },
+      "root": "main.conf",
+      "extensions": [
+        "include"
+      ],
+      "answers": [
+        {
+          "ask": "resolve",
+          "spec": "main.conf",
+          "parent path": "",
+          "paths": [
+            "main.conf"
+          ]
+        },
+        {
+          "ask": "read",
+          "path": "main.conf",
+          "text": "@include \"a.conf\";\n@include \"parts/*.conf\";\n"
+        },
+        {
+          "ask": "resolve",
+          "spec": "a.conf",
+          "parent path": "main.conf",
+          "paths": [
+            "a.conf"
+          ]
+        },
+        {
+          "ask": "read",
+          "path": "a.conf",
+          "text": "a 1;\n"
+        },
+        {
+          "ask": "resolve",
+          "spec": "parts/*.conf",
+          "parent path": "main.conf",
+          "paths": [
+            "parts/x.conf",
+            "parts/y.conf"
+          ]
+        },
+        {
+          "ask": "read",
+          "path": "parts/x.conf",
+          "text": "x;\n"
+        },
+        {
+          "ask": "read",
+          "path": "parts/y.conf",
+          "text": "y;\n"
+        }
+      ],
+      "version": "6a32bc941b8f061cd9936b0aa52ceb4314b5faf6b2e12825d736344ef0babb75"
+    },
+    {
+      "name": "glob-matching-nothing",
+      "files": {
+        "main.conf": "@include \"none/*.conf\";\nx;\n"
+      },
+      "root": "main.conf",
+      "extensions": [
+        "include"
+      ],
+      "answers": [
+        {
+          "ask": "resolve",
+          "spec": "main.conf",
+          "parent path": "",
+          "paths": [
+            "main.conf"
+          ]
+        },
+        {
+          "ask": "read",
+          "path": "main.conf",
+          "text": "@include \"none/*.conf\";\nx;\n"
+        },
+        {
+          "ask": "resolve",
+          "spec": "none/*.conf",
+          "parent path": "main.conf",
+          "paths": []
+        }
+      ],
+      "version": "b6d9616dca122560c98be53cef2a203df20d1cdc8c751449987c2af08cec2d62"
+    },
+    {
+      "name": "non-ascii",
+      "files": {
+        "caf\u00e9.conf": "name \"\u00e9\ud83d\ude00\";\n"
+      },
+      "root": "caf\u00e9.conf",
+      "extensions": [],
+      "answers": [
+        {
+          "ask": "resolve",
+          "spec": "caf\u00e9.conf",
+          "parent path": "",
+          "paths": [
+            "caf\u00e9.conf"
+          ]
+        },
+        {
+          "ask": "read",
+          "path": "caf\u00e9.conf",
+          "text": "name \"\u00e9\ud83d\ude00\";\n"
+        }
+      ],
+      "version": "14bbb9cb1704b4bfad78df0d935a2139f1cb13d752d1bc6fe6d776a72065eea5"
+    }
+  ],
+  "answers": [
+    {
+      "name": "no-answers",
+      "answers": [],
+      "version": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "root-resolve-failed",
+      "answers": [
+        {
+          "ask": "resolve",
+          "spec": "main.conf",
+          "parent path": "",
+          "paths": null
+        }
+      ],
+      "version": "b397429f55739bc9168bd6c6c966c49bd107c9e15ee27e0be417671499b9af4d"
+    },
+    {
+      "name": "root-resolved-nothing",
+      "answers": [
+        {
+          "ask": "resolve",
+          "spec": "main.conf",
+          "parent path": "",
+          "paths": []
+        }
+      ],
+      "version": "23d9dfaca4d787772258c1613740e4711f52f10309c9c43e96ea84a3784d8d13"
+    },
+    {
+      "name": "read-failed",
+      "answers": [
+        {
+          "ask": "resolve",
+          "spec": "main.conf",
+          "parent path": "",
+          "paths": [
+            "main.conf"
+          ]
+        },
+        {
+          "ask": "read",
+          "path": "main.conf",
+          "text": null
+        }
+      ],
+      "version": "cfd1ff2ef70c4969602811000f3c506d163706ed0d44395955398747399e0706"
+    },
+    {
+      "name": "paths-sorted-by-code-point",
+      "answers": [
+        {
+          "ask": "resolve",
+          "spec": "*.conf",
+          "parent path": "",
+          "paths": [
+            "\ue000.conf",
+            "\ud83d\ude00.conf",
+            "b.conf",
+            "a.conf"
+          ]
+        }
+      ],
+      "$comment": "the paths are given unsorted; the encoding writes them in code point order: a.conf, b.conf, U+E000, U+1F600 (UTF-16 order would put U+1F600 first)",
+      "version": "ab2dc7055976933fad90f806c2f60a56a4fd7b46edb2fd4165900b5042851213"
+    },
+    {
+      "name": "lone-surrogate",
+      "answers": [
+        {
+          "ask": "read",
+          "path": "main.conf",
+          "text": "x \ud800;"
+        }
+      ],
+      "$comment": "the lone surrogate is encoded as U+FFFD (EF BF BD)",
+      "version": "37b9a61d14e804168b97d8c655d4543a317c8d472c15520e9adba452107d7409"
+    }
+  ]
+}

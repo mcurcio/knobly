@@ -1087,3 +1087,26 @@
   hand-built object claiming `warning` for an E code is recorded as an error. A code that is neither knobly's nor a
   program code (`W9999`) is E3006, so nothing thrown is ever kept as a warning (spec 2.4, 5). Python's
   `severity_of` now reads a `str` code by its text, as TypeScript's `severityOf` does.
+
+## 2026-12-18, the watch's tracer slice (kno-tug.1), spec and TypeScript
+
+Readings of the build spec (knobly-watch build-spec.md), each chosen as the closest to the approved page; revisable.
+
+- **E1, renamed.** The notice targets' `resolutions` are `specs` (each a `watched spec`: a path spec and its parent
+  path), since the glossary already names that thing a path spec.
+- **E2, shape.** The callback form is its own spec name, `watch each`, with parameters (root, on event, options?):
+  options come last because they are optional. TypeScript `watchEach`, Python `watch_each`, C++ `watch_each`, Rust
+  `watch_each`. Its handle's join is TypeScript `done` (a promise), Python `join(timeout=None)`, C++ `wait()`, Rust
+  `join()` (spec/contract.md 6).
+- **E3, mechanism.** The abort signal is a native named type (`abort signal`; TypeScript's `AbortSignal`); a
+  binding without one omits it and the members typed by it. The codegen needed a new per-language fact, `unbuilt`,
+  so the watch is in the one schema while Python and C++ have not built it: their generated code leaves it out and
+  the docs tables say "not yet built" (spec/codegen.md 10). Remove a binding's list when it builds the watch.
+- **E4, narrowed.** TypeScript's `fileNotices()` sends only `changed`: Node's `fs.watch` cannot tell that a write
+  finished, so the two-looks rule carries the torn save (spec 4.4).
+- **E5, placed.** The shared version cases cannot go in a conformance corpus without failing every binding that has
+  not built `version` (the driver dumps every load), so they are a fixture each binding's tests read:
+  `conformance/watch/version.json`, hand-derived from spec 6.11's encoding by a script independent of the bindings
+  (spec 9).
+- **E6, wording.** The processor's schema doc no longer says `load` is its only operation (it has `watch` and
+  `watch each`); the change shows in every binding's generated doc comment.

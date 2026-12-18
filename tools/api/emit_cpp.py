@@ -86,6 +86,14 @@ def _call_params(params: List[Tuple[str, str, bool]]) -> str:
 
 
 # C++'s own facts (the schema names no language; spec/codegen.md section 10).
+# The config watch (spec 6.11) is specified but not built in this binding yet: its slice leaves these out until it lands.
+WATCH_UNBUILT = frozenset({
+    "watch options", "watch", "watcher", "watch event", "loaded event", "unreadable event", "watch event kind",
+    "watch listener", "notice kind", "notify", "watched spec", "notice targets", "notice handle", "change notices",
+    "file notices", "processor.watch", "processor.watch each", "document graph.version",
+})
+
+
 LANGUAGE = Language(
     key="cpp",
     name="C++",
@@ -107,7 +115,8 @@ LANGUAGE = Language(
     },
     argument_type_message="{member}(): argument '{parameter}' must be a live object, not {got}",
     modules={"files": "files", "include": "extensions"},  # no fetch adapter (spec 4.3: MAY)
-    omit=lambda name, nature: name == "walk control",
+    omit=lambda name, nature: name in ("walk control", "abort signal"),  # close from another thread ends a watch
+    unbuilt=WATCH_UNBUILT,
     omitted_as=lambda name, nature: "the walk's descend predicate" if name == "walk control" else "none",
     trait_names=lambda model: [
         (model.package, "sequence", "the list type form"),
@@ -122,11 +131,12 @@ LANGUAGE = Language(
     kinds_in_package=True,  # one kinds.hpp, which the generated parser includes (::knobly::token_kind)
     trait_forms={
         "people form": "`to_string(x)`, a free function (`<knobly/format.hpp>` adds `std::format` and `<<`)",
-        "iterate": "`begin()` and `end()`: a range",
+        "iterate": "`begin()` and `end()`: a range; with `io`, `next()`, an empty `std::optional` once it has ended",
         "count": "`size()`",
         "index": "`at(i)`, `index_out_of_range` out of range",
         "walk": "`walk(descend)`, a `walk_view` range; `descend(item)` says whether to enter its block",
         "collect": "`collect(read)`, returning `std::optional`",
+        "join": "`wait()`, rethrowing the listener's exception",
         "io": "a plain call",
         "passed: keyword": "positional",
         "passed: option": "an options aggregate (`load(path, {.overrides = ...})`)",

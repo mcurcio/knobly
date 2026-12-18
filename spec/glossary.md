@@ -178,12 +178,19 @@ Python `X: TypeAlias = A | B | ...` over classes (so `isinstance(x, X)` works). 
 | `document source` | `DocumentSource` | `DocumentSource` | `document_source` |
 | `file write` | `FileWrite` | `FileWrite` | `file_write` |
 | `document writer` | `DocumentWriter` | `DocumentWriter` | `document_writer` |
+| `watched spec` | `WatchedSpec` | not yet built | not yet built |
+| `notice targets` | `NoticeTargets` | not yet built | not yet built |
+| `notify` | `Notify` | not yet built | not yet built |
+| `notice handle` | `NoticeHandle` | not yet built | not yet built |
+| `change notices` | `ChangeNotices` | not yet built | not yet built |
 | `fetch writer options` | `FetchWriterOptions` (`knobly/browser`) | keyword arguments | none |
 | `platform fetch` | the platform's own | none | none |
+| `notice kind` (kind list) | `NoticeKind` (as-const object and type) | not yet built | not yet built |
 | `memory source` (free function) | `memorySource` | `memory_source` | `memory_source` |
 | `memory writer` (free function) | `memoryWriter` | `memory_writer` | `memory_writer` |
 | `file source` (free function) | `fileSource` (`knobly/node`) | `file_source` (`knobly.files`) | `file_source` (`knobly::files`) |
 | `file writer` (free function) | `fileWriter` (`knobly/node`) | `file_writer` (`knobly.files`) | `file_writer` (`knobly::files`) |
+| `file notices` (free function) | `fileNotices` (`knobly/node`) | not yet built | not yet built |
 | `fetch source` (free function) | `fetchSource` (`knobly/browser`) | none | none |
 | `fetch writer` (free function) | `fetchWriter` (`knobly/browser`) | none | none |
 | `check lost updates` (free function) | `checkLostUpdates` | `check_lost_updates` | `check_lost_updates` |
@@ -199,6 +206,14 @@ Python `X: TypeAlias = A | B | ...` over classes (so `isinstance(x, X)` works). 
 | `load options` | `LoadOptions` | keyword arguments | `load_options` |
 | `processor options` | `ProcessorOptions` | keyword arguments | `processor_options` |
 | `processor` | `Processor` | `Processor` | `processor` |
+| `abort signal` | the platform's own | none | none |
+| `watch listener` | `WatchListener` | not yet built | not yet built |
+| `watch options` | `WatchOptions` | not yet built | not yet built |
+| `watch` | `Watch` | not yet built | not yet built |
+| `watcher` | `Watcher` | not yet built | not yet built |
+| `watch event` | `WatchEvent` (union) | not yet built | not yet built |
+| `loaded event` | `LoadedEvent` | not yet built | not yet built |
+| `unreadable event` | `UnreadableEvent` | not yet built | not yet built |
 | `document graph` | `DocumentGraph` | `DocumentGraph` | `document_graph` |
 | `document` | `Document` | `Document` | `document` |
 | `document edge` | `DocumentEdge` | `DocumentEdge` | `document_edge` |
@@ -240,6 +255,7 @@ Python `X: TypeAlias = A | B | ...` over classes (so `isinstance(x, X)` works). 
 | `value kind` (kind list) | `ValueKind` (as-const object and type) | `ValueKind` (`StrEnum`) | `value_kind` (`enum class`) |
 | `variable kind` (kind list) | `VariableKind` (as-const object and type) | `VariableKind` (`StrEnum`) | `variable_kind` (`enum class`) |
 | `unreadable reason` (kind list) | `UnreadableReason` (as-const object and type) | `UnreadableReason` (`StrEnum`) | `unreadable_reason` (`enum class`) |
+| `watch event kind` (kind list) | `WatchEventKind` (as-const object and type) | not yet built | not yet built |
 | `format diagnostic` (free function) | `formatDiagnostic` | `format_diagnostic` | `format_diagnostic` |
 | `make processor` (free function) | `knobly(...)` | `Processor(...)` | `processor(...)` |
 | `include` (free function) | `include` (`knobly/include`) | `include` (`knobly.include`) | `include` (`knobly::extensions`) |
@@ -389,3 +405,26 @@ These are words of the schema and its generator ([codegen.md](codegen.md)), not 
 | `highlight class` | how a highlighter shows a token: `directive`, `keyword`, `word`, `variable`, `number`, `string`, `comment`, `punctuation`, `space` or `error`, from the highlight model (spec 3.4) | an editor styles by a stable class, not by the grammar's token names | `token kind`, which stays the finer name and travels with each span |
 | `highlight span` | one token of a text with its highlight class: `start`, `end`, `class`, `kind` | `highlight`'s result: an editor marks ranges of the text | `token`, whose `span` and `text` an editor does not need |
 | highlight model | `grammar/highlight.json`: a class for every token kind and the head rule; every highlighter (TypeScript, TextMate, Pygments) is generated from it and the grammar | one place decides how knobly text looks, as the grammar decides how it lexes | the docs lexer's own style table, which it replaces |
+
+## New terms for the watch (kno-tug, 2026-12-18)
+
+The words of the config watch ([spec.md 4.4](spec.md#44-change-notices), [6.11](spec.md#611-watch-loading-again-when-the-files-change)),
+from the design page the owner approved on 2026-12-18 ("Approved"). Each is a design choice, not the owner's word,
+but `watch` and `version`, which are his sketch's.
+
+| Term | Definition | Why it is needed | Existing term it could be |
+|---|---|---|---|
+| `watch` | a running loop that hands a program a new load each time the files change; the processor's second operation, `watch (root, options)`, and the handle it returns (`check ()`, `close ()`, its events by pulling) | the feature (the owner's sketch's word) | `load`, which it calls; not `read ()`, which reads what a graph has not read yet |
+| `watch each`, `watcher`, `watch listener` | the callback form: `watch each (root, on event, options)` runs a watch for the program and calls its `watch listener` with each event; the `watcher` it returns has `check ()`, `close ()` and `join` | the owner's Q3, "Both": pull, plus a callback form built on it; Rust has no overloads, so it is its own name | `watch`, which it runs; not the rendered layer's `walk` callback |
+| `join` (trait) | how a program waits for a watcher to end and learns how it ended: TypeScript's `done`, Python's `join ()`, C++'s `wait ()`, Rust's `join ()` (contract 6) | each language has its own idiom for it | none |
+| `watch event`, `loaded event`, `unreadable event`, `watch event kind` | what a watch hands over: the state now, a load (`graph`) or a root that cannot be read (`error`); a closed list that may grow | the events of the owner's sketch (`loaded`, `unreadable`), with `stopped` gone (a watch only ends on close) | `change` (7.6), which is one difference between two renders, not a state |
+| answers | the questions a load asks its document source (each `resolve` and `read`, in order) with the source's answers, failures included; internal, the graph's | what `version` hashes and what a look asks again | `document edge`, which holds what a copy spliced, not what the source said |
+| `version` | `graph.version`: the SHA-256, in lowercase hex, of a load's answers; fixed at load | a program tells two loads apart without comparing files (the owner's sketch's word) | the binding-internal revision a graph counts its edits by, which is not public |
+| look (the check) | asking the source again every question the last load asked, and comparing the answers | the one way to see a change that works on every disk, share and source | `read ()`, which reads new files into the same graph; a look changes no graph |
+| `check seconds` | the time a watch waits between looks, in seconds, default 0.5 | the sketch's `shareCheckSeconds`, for every file: knobly cannot tell a share | none |
+| `check ()` | a watch's request to look now | a program that just saved, and tests, need no clock | none |
+| `change notices`, `notice handle`, `notify`, `notice kind` (`finished`, `changed`), `notice targets`, `watched spec` | the optional port that tells a watch to look sooner (4.4): `start (targets, notify)` returns a `notice handle` to close; `notify` says `finished` (a write finished) or `changed` (it may still be writing); `notice targets` is what the last load read (`reads`) and resolved (`specs`, each a `watched spec`: `spec` and `parent path`) | the owner's Q1, "Polling by default, and inotify where supported", with one library per language | the document source, which it does not change (a source never notices); `specs` and not `resolutions`, which is a variable's word (6.7) |
+| `file notices` | each binding's change notices over the local filesystem, in its files module | as above | the file source and writer, its neighbours |
+| torn save | a save caught half done: a file emptied before it is written, or one file of several written | the owner's Q2, "How do we detect a half-caught save?" | none |
+| `abort signal` | the platform's abort signal (TypeScript's `AbortSignal`), a watch option where the platform has one | Node's `fs.promises.watch` ends the same way | `close ()`, the way to end a watch where there is no signal |
+| `unbuilt` (a binding fact) | what the spec specifies and a binding has not built yet (its emitter's `LANGUAGE.unbuilt`): left out of that binding, and "not yet built" in the generated tables | the watch lands one binding at a time; a binding's generated declarations must not name what it lacks | `omit`, which is for what a binding's idiom never needs |
