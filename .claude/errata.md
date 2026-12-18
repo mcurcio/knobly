@@ -1249,3 +1249,54 @@ Readings and findings of the review fixes on the watch; each revisable, none the
 - **F10, Rust version hashed at load again.** The lazy `OnceLock` (P2-5) gave `GraphData` interior mutability, so
   clippy's `mutable_key_type` failed on every `HashMap<Directive, _>` (the conformance adapter's, and any program's).
   The version is hashed at load in Rust; the texts stay shared (`Arc<str>`), so P2-5's memory fix holds.
+
+## 2026-12-18, edits and save in the Rust binding (kno-6ae, slices 1, 2 and 4)
+
+Readings of spec 2.8, 4.2, 6.1 to 6.8 and the approved interface page (draft-v4) for the Rust crate; revisable.
+
+- **E1, the page is wrong (follows the spec).** The page gives `Statement::remove(&self)` and the directive's
+  `rename(&self, name)` no `Result`, after `api.json`, which lists no bad text error for either. Spec 2.8 ("An edit
+  that would nest the document past MAX_NESTING") says every edit but a document's `replace with text`, "`remove`
+  and `rename` included", re-parses the document and is refused with a bad text error (E2010) when it would nest past
+  the limit: a document already past it accepts only an edit that brings it back within it. C++ raises it from both.
+  So both return `Result<(), Error>` here. `api.json`'s error lists for statement `remove` and directive `rename`
+  miss `bad text error` (a spec line to file).
+- **E2, cost.** Every edit, `read` and `set override` runs on a clone of the graph's core and commits it as its last
+  step (design rule 2: a panic part way, knobly's own included, leaves the old state whole). The clone copies every
+  document's node arenas (each statement holds its syntax subtree), so an edit costs O(the graph's size), beside the
+  re-parse of its document. Fine for rasl's configs; a graph of many large files would want a per-document arena.
+- **E3, shape.** A handle holds its graph as `Arc<dyn Locked>`, a trait object, not `Arc<Shared>`: clippy's
+  `mutable_key_type` looks through `Arc<T>` for interior mutability (the lock) and would refuse every
+  `HashMap<Statement, _>` and `HashMap<Directive, _>` in a program (F10 above). A handle's `Hash` and `Eq` read only
+  the graph's address and its slot.
+- **E4, delivery.** Slices 1 (tracer) and 2 (every other edit) landed as one commit: the reconcile, the builder and
+  the splice they share are one port of `edits.hpp`, and the whole written corpus passed on the first run, so a
+  tracer-only commit would have listed 79 passing cases as expected failures.
+
+## 2026-12-18, Rust edits and save, review fix round (PR 28)
+
+- **E5, render read names through live handles (HIGH, fixed).** Design rule 1 of the approved page (draft-v4) has
+  `render(&graph)` take the `expand()` snapshot, then read each directive's name through its live `written()` handle.
+  Another thread's edit between the two detached the handle, and the render panicked with a `DetachedError` (a red
+  test failed 5 of 5 runs, 48 to 94 panics in 112 to 821 renders). Each directive expansion now records its name in
+  the snapshot, and render reads it through a crate-private accessor (`DirectiveExpansion::name`, `pub(crate)`), so a
+  render beside an edit shows the snapshot's state and never panics. **Conflict, for the owner:** the glossary's
+  `expansion` row says "the rendered layer may use only public low-level members" (owner, 2026-10-29, "Yes"); a
+  `pub(crate)` accessor is not public. The alternative that keeps that rule is a public `name` on `directive
+  expansion` (a spec 6.10 line to file, in every binding; Python's `_tree.py` reads `expansion.written.name` the same
+  racy way). The page's design rule 1 sentence "then reads names through live handles" is superseded.
+- **E6, re-entry is per thread (doc fix).** The lock notes only the thread holding it: re-entry on the same thread
+  panics; a call from another thread while a source, writer or extension runs waits for it, so a port that waits on
+  such a call deadlocks. The page's rule 1 ("re-entry ... panics ... instead of hanging") and its run-time hazards row
+  claim more than that; the README and doc comments now say this. No new machinery.
+- **E7, file writer, one file under two paths.** The lost-update check ran on the paths as handed over while the
+  writes went to each symbolic link's target, so two documents naming one file (a file and a link to it) both
+  passed, both were written, and one edit was lost with `Ok`. The writer now resolves each target first, refuses a
+  batch in which two files are one file on disk (canonical path; for a new file, its directory's) with
+  `WriteError::Failed` naming both paths and writing nothing, and checks lost updates against the resolved file's
+  text. Staged files are created with the target's permissions (`OpenOptionsExt::mode` on unix, then set exactly
+  before writing), synced before the rename, and each target directory is synced after the renames (best effort: a
+  failure there is not reported, since the batch is already replaced and an error would misstate what is on disk).
+- **E8, `knobly::Error` is not `UnwindSafe`.** `SaveError::Failed`'s cause is `Arc<dyn Error + Send + Sync>`, which is
+  not `RefUnwindSafe`. Kept as it is (bounding it would burden every writer's error type); the README's Errors row
+  says so.

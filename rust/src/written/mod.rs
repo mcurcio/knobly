@@ -2,15 +2,18 @@
 //! lines name into a [`DocumentGraph`]: its documents, statements, values, variables, copies, edges, resolutions and
 //! diagnostics, and its expansion ([`DocumentGraph::expand`]), which the rendered layer builds on.
 //!
-//! This binding's low level reads: a graph is immutable once loaded. The edits, overrides changed after load,
-//! `read` after an edit, and `save` of the other bindings are not built yet. A [`Watch`] loads again each time the
-//! files change (spec 6.11).
+//! A graph is edited through its handles (spec 6.4 to 6.7), read again (`read`) and saved (`save`, spec 6.8). Each
+//! graph has one lock inside, held for each whole call on it or its handles, so a graph and its handles are `Send`
+//! and `Sync` and calls from several threads take turns. A [`Watch`] loads again each time the files change (spec
+//! 6.11).
 
 mod answers;
 pub(crate) mod bind;
 pub(crate) mod core;
+mod edits;
 mod handles;
 mod sha256;
+mod state;
 mod watch;
 
 use std::collections::BTreeSet;
@@ -22,10 +25,11 @@ use crate::diagnostic::{describe, Diagnostic};
 use crate::error::{misuse, BadTextError, Error, ReadError};
 use crate::io::{DocumentSource, LoadContext};
 use crate::position::{SourcePosition, SourceSpan};
-use crate::shared::{Code, DirectiveOrigin, LocatedDiagnostic, Place};
+use crate::shared::{DirectiveOrigin, LocatedDiagnostic, Place};
 use crate::syntax::parse::Entry;
-use bind::{Binding, ExpId, ExpNode, Walk};
-use core::{parse_entry, Core, DocId, StmtId};
+use bind::{Binding, ExpId, Walk};
+use core::{parse_entry, Core, StmtId};
+use state::{GraphRef, State, Worked};
 
 pub(crate) use handles::locate as handles_locate;
 pub use handles::*;
@@ -184,7 +188,15 @@ impl Processor {
         let mut core = self.core_with(overrides)?;
         let mut answers = Vec::new();
         Ok(match read_root(&mut core, path, &mut answers) {
-            Ok(()) => Recorded::Loaded(DocumentGraph(Arc::new(GraphData::finish(core, answers)))),
+            Ok(binding) => {
+                let worked = Arc::new(Worked::of(&core, binding));
+                let version = answers::version_of(&answers);
+                Recorded::Loaded(DocumentGraph(GraphRef::new(
+                    State::new(core, Some(worked)),
+                    version,
+                    answers,
+                )))
+            }
             Err(error) => Recorded::Unreadable(error, answers),
         })
     }
@@ -229,7 +241,7 @@ impl Recorded {
     /// The questions the load asked and their answers, in order.
     pub(crate) fn answers(&self) -> &[Answer] {
         match self {
-            Recorded::Loaded(graph) => &graph.0.answers,
+            Recorded::Loaded(graph) => graph.0.answers(),
             Recorded::Unreadable(_, answers) => answers,
         }
     }
@@ -268,8 +280,9 @@ fn check_directive_name(name: &str) {
 }
 
 /// The check of an override: the name, then the text with the valuesText entry rule; else E2001 at a $name, or at
-/// 0:0 when it holds no value. Then its values are read and kept.
-fn check_override(core: &mut Core, name: &str, text: &str) -> Result<(), Error> {
+/// 0:0 when it holds no value. Then its values are read and kept: a changed name keeps its place in the overrides, a
+/// new one (or one removed before) goes at the end, and a name keeps one variable for the graph's life.
+pub(crate) fn check_override(core: &mut Core, name: &str, text: &str) -> Result<(), Error> {
     check_variable_name(name);
     let parsed = parse_entry(text, Entry::ValuesText);
     if !parsed.syntax.diagnostics().is_empty() {
@@ -326,6 +339,7 @@ fn check_override(core: &mut Core, name: &str, text: &str) -> Result<(), Error> 
             line: None,
             token: 0,
             name: name.to_string(),
+            detached: false,
         });
         core.override_variables
             .insert(name.to_string(), core.variables.len() - 1);
@@ -334,7 +348,7 @@ fn check_override(core: &mut Core, name: &str, text: &str) -> Result<(), Error> 
 }
 
 /// The binding of the core's current state.
-fn derive(core: &Core) -> Binding {
+pub(crate) fn derive(core: &Core) -> Binding {
     let mut binding = Binding {
         exp: core.override_records.clone(),
         ..Default::default()
@@ -346,13 +360,14 @@ fn derive(core: &Core) -> Binding {
 }
 
 /// Resolves and reads what the binding names as unread, until nothing new is named; each question asked and its
-/// answer go into `answers`, in order, the failed ones too.
-fn read_unread(core: &mut Core, answers: &mut Vec<Answer>) -> Vec<String> {
+/// answer go into `answers`, in order, the failed ones too. Returns the paths read, in read order, and the binding of
+/// the core it leaves (the walk that found nothing more to read).
+pub(crate) fn read_unread(core: &mut Core, answers: &mut Vec<Answer>) -> (Vec<String>, Binding) {
     let mut read = Vec::new();
     loop {
         let binding = derive(core);
         let Some(&first) = binding.unread.first() else {
-            return read;
+            return (read, binding);
         };
         let need = binding.needs[&first].clone();
         if need.resolve {
@@ -404,8 +419,8 @@ fn read_unread(core: &mut Core, answers: &mut Vec<Answer>) -> Vec<String> {
 }
 
 /// Reads the root file into an empty graph, then every file its extension lines name, recording each question and
-/// answer in `answers` (also when it fails).
-fn read_root(core: &mut Core, path: &str, answers: &mut Vec<Answer>) -> Result<(), ReadError> {
+/// answer in `answers` (also when it fails). Returns the binding of the core it leaves.
+fn read_root(core: &mut Core, path: &str, answers: &mut Vec<Answer>) -> Result<Binding, ReadError> {
     let fail = |reason: String| -> ReadError {
         ReadError::new(
             format!("cannot read the root file {path}: {reason}"),
@@ -427,8 +442,7 @@ fn read_root(core: &mut Core, path: &str, answers: &mut Vec<Answer>) -> Result<(
     answers.push(Answer::read(&resolved, &outcome));
     let text = outcome.map_err(|e| fail(e.0))?;
     core.make_document(resolved, text);
-    read_unread(core, answers);
-    Ok(())
+    Ok(read_unread(core, answers).1)
 }
 
 // ---- the finished graph
@@ -436,6 +450,8 @@ fn read_root(core: &mut Core, path: &str, answers: &mut Vec<Answer>) -> Result<(
 /// One directive expansion's record.
 pub(crate) struct DirExpNode {
     pub written: StmtId,
+    /// The directive's name when the expansion was made.
+    pub name: String,
     pub origin: DirectiveOrigin,
     pub values: Vec<ExpId>,
     pub block: Option<usize>,
@@ -459,61 +475,8 @@ pub(crate) struct ExpansionData {
     pub top_unreadable: Vec<usize>,
 }
 
-/// A loaded graph: its core, its binding, its diagnostics and its expansion, and the answers its load got (spec 6.11),
-/// and their version, hashed at load. Immutable, with no interior mutability: a graph's handles are hash keys in
-/// programs (a `HashMap<Directive, _>`), and a cell here would trip clippy's `mutable_key_type` for every one of them.
-pub(crate) struct GraphData {
-    pub core: Core,
-    pub binding: Binding,
-    pub diagnostics: Vec<LocatedDiagnostic>,
-    pub expansion: ExpansionData,
-    pub answers: Vec<Answer>,
-    pub version: String,
-}
-
-impl GraphData {
-    fn finish(core: Core, answers: Vec<Answer>) -> Self {
-        let binding = derive(&core);
-        let mut diagnostics = Vec::new();
-        for doc in &core.documents {
-            for d in doc.parsed.syntax.diagnostics() {
-                diagnostics.push(LocatedDiagnostic::new(
-                    Code::Knobly(d.code()),
-                    d.message(),
-                    Place::new(doc.path.clone(), d.span()),
-                    Vec::new(),
-                ));
-            }
-        }
-        diagnostics.extend(binding.diagnostics.iter().cloned());
-        let expansion = fill(&core, &binding);
-        let version = answers::version_of(&answers);
-        GraphData {
-            core,
-            binding,
-            diagnostics,
-            expansion,
-            answers,
-            version,
-        }
-    }
-
-    /// The version (spec 6.11): the answers' fingerprint, hashed at load.
-    pub(crate) fn version(&self) -> &str {
-        &self.version
-    }
-
-    pub(crate) fn exp(&self, id: ExpId) -> &ExpNode {
-        &self.binding.exp[id]
-    }
-
-    pub(crate) fn doc_of_path(&self, path: &str) -> Option<DocId> {
-        self.core.document(path)
-    }
-}
-
 /// The directive and unreadable expansions of the binding's items. A loop over the blocks still to fill.
-fn fill(core: &Core, binding: &Binding) -> ExpansionData {
+pub(crate) fn fill(core: &Core, binding: &Binding) -> ExpansionData {
     let mut out = ExpansionData::default();
     out.blocks.push(Vec::new());
     out.top = 0;
@@ -528,7 +491,7 @@ fn fill(core: &Core, binding: &Binding) -> ExpansionData {
             let p = &doc.parsed;
             if !item.directive {
                 let place = Place::new(
-                    doc.path.clone(),
+                    &*doc.path,
                     p.span_of(statement.tree.start(), statement.tree.end()),
                 );
                 out.unreadables.push(UnrNode {
@@ -553,8 +516,9 @@ fn fill(core: &Core, binding: &Binding) -> ExpansionData {
             }
             out.directives.push(DirExpNode {
                 written: copy.statement,
+                name: handles::statement_name(core, copy.statement),
                 origin: DirectiveOrigin::new(
-                    Place::new(doc.path.clone(), p.at(statement.tree.start()).span),
+                    Place::new(&*doc.path, p.at(statement.tree.start()).span),
                     copy.via.clone(),
                 ),
                 values,
@@ -579,12 +543,15 @@ fn fill(core: &Core, binding: &Binding) -> ExpansionData {
 pub fn format_diagnostic(diagnostic: &LocatedDiagnostic, graph: Option<&DocumentGraph>) -> String {
     let mut out = diagnostic.to_string();
     let place = diagnostic.place();
-    let doc = graph.and_then(|g| {
-        g.0.doc_of_path(place.resolved_path())
-            .map(|d| &g.0.core.documents[d])
+    let parsed = graph.and_then(|g| {
+        let state = g.0.lock();
+        state
+            .core
+            .document(place.resolved_path())
+            .map(|d| state.core.documents[d].parsed.clone())
     });
-    if let Some(doc) = doc {
-        let source = doc.parsed.text.as_str();
+    if let Some(doc) = parsed {
+        let source = doc.text.as_str();
         let start = place.span().start();
         let end = place.span().end();
         let line_start = start
@@ -632,8 +599,8 @@ mod tests {
     use super::Processor;
     use crate::io::memory_source;
 
-    /// A plain load hashes nothing: the version is computed when first asked for, then kept; and each read's text is
-    /// held once, shared by the document's saved text and the load's answer.
+    /// The version is hashed at load from the answers; each read's text is held once, shared by the document's saved
+    /// text and the load's answer.
     #[test]
     fn each_text_is_held_once() {
         let files = Arc::new(RwLock::new(BTreeMap::from([(
@@ -645,14 +612,14 @@ mod tests {
             .unwrap();
         assert_eq!(
             graph.version(),
-            super::answers::version_of(&graph.0.answers)
+            super::answers::version_of(graph.0.answers())
         );
         let Some(Answer::Read {
             text: Some(text), ..
-        }) = graph.0.answers.get(1)
+        }) = graph.0.answers().get(1)
         else {
             panic!("the root's read answer");
         };
-        assert!(Arc::ptr_eq(text, &graph.0.core.documents[0].saved));
+        assert!(Arc::ptr_eq(text, &graph.0.lock().core.documents[0].saved));
     }
 }

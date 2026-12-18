@@ -145,7 +145,8 @@ fn format_diagnostic_shows_the_line_and_a_caret_when_the_graph_holds_the_file() 
         Vec::new(),
     );
     let graph = processor.load("/m.conf").unwrap();
-    let d = graph.diagnostics().first().expect("an unknown variable");
+    let diagnostics = graph.diagnostics();
+    let d = diagnostics.first().expect("an unknown variable");
     let with = format_diagnostic(d, Some(&graph));
     let without = format_diagnostic(d, None);
     assert!(

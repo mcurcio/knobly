@@ -1,10 +1,13 @@
-//! Ports (spec 4): where files come from, and what tells a watch they changed. The core does no I/O: a program
-//! supplies a [`DocumentSource`] (and, for a watch, optional [`ChangeNotices`]); knobly ships [`memory_source`] and,
-//! in [`crate::files`], a source over the file system and (with the cargo feature `watch`) its notices.
+//! Ports (spec 4): where files come from, where saves go, and what tells a watch they changed. The core does no I/O:
+//! a program supplies a [`DocumentSource`], a [`DocumentWriter`] to save (and, for a watch, optional
+//! [`ChangeNotices`]); knobly ships [`memory_source`] and [`memory_writer`] and, in [`crate::files`], a source and a
+//! writer over the file system and (with the cargo feature `watch`) its notices.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, RwLock};
+
+use crate::error::{misuse, LostUpdateError};
 
 /// What a source is told when it resolves a spec: the resolved path of the file that names it (empty for the root).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +60,84 @@ pub trait DocumentSource: Send + Sync {
     fn resolve(&self, spec: &str, context: &LoadContext) -> Result<Vec<String>, PortError>;
     /// One resolved path's text.
     fn read(&self, resolved_path: &str) -> Result<String, PortError>;
+}
+
+/// One file of a save's batch (spec 4.2): where to write it, what to write, and its saved text (the document's
+/// last-read or last-saved text), to compare with the medium and find a lost update.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileWrite {
+    /// The resolved path of the file.
+    pub resolved_path: String,
+    /// What to write.
+    pub text: String,
+    /// The document's last-read or last-saved text.
+    pub saved_text: String,
+}
+
+/// Why a writer failed: a lost update (from [`check_lost_updates`]), which `save` passes on unchanged, or any other
+/// failure, which `save` reports as [`SaveError::Failed`](crate::SaveError::Failed) with it as the cause.
+#[derive(Clone, Debug)]
+pub enum WriteError {
+    /// A file of the batch changed in the medium since it was read or last saved.
+    LostUpdate(LostUpdateError),
+    /// Any other failure.
+    Failed(Arc<dyn std::error::Error + Send + Sync>),
+}
+
+impl From<LostUpdateError> for WriteError {
+    fn from(e: LostUpdateError) -> Self {
+        WriteError::LostUpdate(e)
+    }
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WriteError::LostUpdate(e) => e.fmt(f),
+            WriteError::Failed(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for WriteError {}
+
+/// Where saves go (spec 4.2): `write` takes one batch and commits it together, refusing it whole, before it writes
+/// anything, when [`check_lost_updates`] finds a lost update. `save` calls it with the graph's lock held, so a writer
+/// that calls back into the graph it saves on the same thread panics (a misuse error); a call from another thread
+/// waits for the save, so a writer that waits on another thread's call into its graph deadlocks.
+pub trait DocumentWriter: Send + Sync {
+    /// Writes one batch: all of it, or (on an error while staging) none of it.
+    fn write(&self, files: &[FileWrite]) -> Result<(), WriteError>;
+}
+
+/// The one lost-update check every writer calls before it writes (spec 4.2): `current` holds each file's text in the
+/// medium now, in the order of `files` (`None` when there is no file, read as empty text). Returns a lost update
+/// error whose paths are exactly the files whose current text differs from their saved text, in batch order.
+///
+/// # Panics
+/// When `current` is not as long as `files` (a misuse error), before any comparison.
+pub fn check_lost_updates(
+    files: &[FileWrite],
+    current: &[Option<String>],
+) -> Result<(), LostUpdateError> {
+    if current.len() != files.len() {
+        misuse(format!(
+            "check_lost_updates: {} files but {} current texts",
+            files.len(),
+            current.len()
+        ));
+    }
+    let lost: Vec<String> = files
+        .iter()
+        .zip(current)
+        .filter(|(file, now)| now.as_deref().unwrap_or("") != file.saved_text)
+        .map(|(file, _)| file.resolved_path.clone())
+        .collect();
+    if lost.is_empty() {
+        Ok(())
+    } else {
+        Err(LostUpdateError::new(lost))
+    }
 }
 
 /// One path spec a load resolved, with the parent path it was resolved against (spec 4.4): what change notices watch.
@@ -176,6 +257,31 @@ impl DocumentSource for MemorySource {
             .get(resolved_path)
             .cloned()
             .ok_or_else(|| PortError(format!("no such file: {resolved_path}")))
+    }
+}
+
+/// A writer into the map it is given (spec 4.3), the one a [`memory_source`] reads, so a save is seen by the next
+/// load. Each batch is all or nothing: [`check_lost_updates`] with each file's text in the map first.
+pub fn memory_writer(files: Files) -> Arc<dyn DocumentWriter> {
+    Arc::new(MemoryWriter { files })
+}
+
+struct MemoryWriter {
+    files: Files,
+}
+
+impl DocumentWriter for MemoryWriter {
+    fn write(&self, batch: &[FileWrite]) -> Result<(), WriteError> {
+        let mut files = self.files.write().unwrap_or_else(|e| e.into_inner());
+        let current: Vec<Option<String>> = batch
+            .iter()
+            .map(|file| files.get(&file.resolved_path).cloned())
+            .collect();
+        check_lost_updates(batch, &current)?;
+        for file in batch {
+            files.insert(file.resolved_path.clone(), file.text.clone());
+        }
+        Ok(())
     }
 }
 
