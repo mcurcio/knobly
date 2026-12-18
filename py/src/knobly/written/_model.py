@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from knobly._api.io import DocumentSource, DocumentWriter
     from knobly._api.written import Extension
     from knobly._report import LocatedDiagnostic
+    from knobly.written._answers import Answer
     from knobly.written._bind import Binding, OverrideValues
 
 
@@ -51,18 +52,20 @@ def _detached(what: str) -> DetachedError:
 @final
 class DocumentGraph(api.DocumentGraph):
     __slots__ = (
+        "_answers",
         "_cache",
         "_documents",
         "_extension_names",
         "_extensions",
         "_failed",
+        "_fingerprint",
         "_override_texts",
         "_override_values",
         "_override_variables",
         "_resolutions",
+        "_revision",
         "_root",
         "_source",
-        "_version",
     )
 
     _source: DocumentSource
@@ -75,8 +78,10 @@ class DocumentGraph(api.DocumentGraph):
     _override_variables: dict[str, OverrideVariable]
     _resolutions: dict[tuple[str, str], tuple[str, ...] | Exception]
     _failed: dict[str, Exception]
-    _version: int
+    _revision: int
     _cache: tuple[int, Binding] | None
+    _answers: tuple[Answer, ...]
+    _fingerprint: str | None
 
     def __init__(
         self, source: DocumentSource, extensions: Mapping[str, Extension], overrides: Mapping[str, ConfigText]
@@ -99,6 +104,12 @@ class DocumentGraph(api.DocumentGraph):
     @property
     def overrides(self) -> Mapping[str, ConfigText]:
         return MappingProxyType(self._override_texts)
+
+    @property
+    def version(self) -> str:
+        if self._fingerprint is None:
+            raise RuntimeError("the graph has no version until its load ends")
+        return self._fingerprint
 
     @property
     def diagnostics(self) -> tuple[LocatedDiagnostic, ...]:

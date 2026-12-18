@@ -6,50 +6,68 @@ port of ts/src/written/read.ts."""
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from knobly._api.errors import ReadError
-from knobly._api.io import DocumentSource, LoadContext
+from knobly._api.io import DocumentSource
 from knobly._api.shared import ConfigText
-from knobly._text import port_text, port_texts
-from knobly.written import _bind, _graph
+from knobly.written import _answers, _bind, _graph
+from knobly.written._answers import Answer
 from knobly.written._model import DocumentGraph
 
 if TYPE_CHECKING:
     from knobly._api.written import Extension
 
 
-def load_graph(
+@dataclass(frozen=True, slots=True)
+class LoadResult:
+    """What one load gave: the graph, or the read error that ended it; with the answers it got either way (spec
+    6.11: a failed load keeps them, so a watch's look sees the root come back)."""
+
+    answers: tuple[Answer, ...]
+    graph: DocumentGraph | None
+    error: ReadError | None
+
+
+def load_recorded(
     source: DocumentSource, extensions: Mapping[str, Extension], path: str, overrides: Mapping[str, ConfigText]
-) -> DocumentGraph:
+) -> LoadResult:
     """Read the root file at ``path`` (resolved through the source, as an included file's spec is, F1-04) and every
-    file its include lines name. Checks the overrides first (``_graph.check_override``); raises ReadError (``paths``:
-    the root path) when the source fails, finds no file, finds more than one, or returns anything but a tuple of
-    str (``resolve``) or a str (``read``)."""
+    file its include lines name, recording each question asked the source and its answer, in order (spec 6.2, 6.11).
+    Checks the overrides first (``_graph.check_overrides``, which raises). A load the root ends (the source fails,
+    finds no file, finds more than one, or returns anything but a tuple of str from ``resolve`` or a str from
+    ``read``) gives a ReadError (``paths``: the root path) with the answers got so far; otherwise the graph, its
+    version fixed from its answers."""
     graph = DocumentGraph(source, extensions, overrides)
+    answers: list[Answer] = []
 
-    def fail(reason: object) -> ReadError:
-        return ReadError(f"cannot read the root file {path}: {reason}", [path])
+    def fail(reason: object, cause: Exception | None = None) -> LoadResult:
+        error = ReadError(f"cannot read the root file {path}: {reason}", [path])
+        error.__cause__ = cause
+        return LoadResult(tuple(answers), None, error)
 
-    try:
-        paths = port_texts(source.resolve(path, LoadContext("")), port="resolve()")
-    except Exception as error:
-        raise fail(error) from error
+    paths = _answers.resolve_through(source, path, "")
+    answers.append(_answers.resolve_answer(path, "", paths))
+    if isinstance(paths, Exception):
+        return fail(paths, paths)
     if len(paths) != 1:
-        raise fail("no such file" if not paths else f"it names {len(paths)} files")
-    try:
-        text = port_text(source.read(paths[0]), port="read()")
-    except Exception as error:
-        raise fail(error) from error
+        return fail("no such file" if not paths else f"it names {len(paths)} files")
+    text = _answers.read_through(source, paths[0])
+    answers.append(_answers.read_answer(paths[0], text))
+    if isinstance(text, Exception):
+        return fail(text, text)
     _graph.record_read(graph, paths[0], text)
-    read_unread(graph)
-    return graph
+    read_unread(graph, answers)
+    _graph.loaded(graph, tuple(answers))
+    return LoadResult(tuple(answers), graph, None)
 
 
-def read_unread(graph: DocumentGraph) -> list[str]:
+def read_unread(graph: DocumentGraph, answers: list[Answer] | None = None) -> list[str]:
     """Resolve and read what ``graph.unread()`` names through the graph's source, until nothing new is named. Returns
     the paths read, in read order. A source's result that is not a tuple of str (``resolve``) or a str (``read``) is
-    its failure, as a raise is: E3004 at the extension line."""
+    its failure, as a raise is: E3004 at the extension line. During a load, ``answers`` takes each question asked and
+    its answer (spec 6.11); a later ``graph.read()`` records none."""
     source = graph._source
     read: list[str] = []
     while True:
@@ -61,11 +79,9 @@ def read_unread(graph: DocumentGraph) -> list[str]:
             for spec in need.specs:
                 if (need.parent_path, spec) in graph._resolutions:
                     continue
-                paths: tuple[str, ...] | Exception
-                try:
-                    paths = port_texts(source.resolve(spec, LoadContext(need.parent_path)), port="resolve()")
-                except Exception as error:
-                    paths = error
+                paths = _answers.resolve_through(source, spec, need.parent_path)
+                if answers is not None:
+                    answers.append(_answers.resolve_answer(spec, need.parent_path, paths))
                 _graph.record_resolved(graph, need.parent_path, spec, paths)
                 # Expansion stops at the first spec that fails: the later ones are not resolved (PR 3's order).
                 if isinstance(paths, Exception) or not paths:
@@ -75,11 +91,9 @@ def read_unread(graph: DocumentGraph) -> list[str]:
         for path in need.paths:
             if path in graph._documents or path in graph._failed:
                 continue
-            text: str | Exception
-            try:
-                text = port_text(source.read(path), port="read()")
-            except Exception as error:
-                text = error
+            text = _answers.read_through(source, path)
+            if answers is not None:
+                answers.append(_answers.read_answer(path, text))
             _graph.record_read(graph, path, text)
             if isinstance(text, Exception):
                 break

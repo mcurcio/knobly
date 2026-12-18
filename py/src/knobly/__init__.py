@@ -1,6 +1,6 @@
 """knobly: a configuration language defined by one grammar (grammar/Knobly.g4). One namespace per layer:
 this package root holds the shared and io names (positions, places, origins, diagnostics,
-the error tree, config text, the document source and writer ports and the in-memory adapters);
+the error tree, config text, the document source and writer ports, the change notices port and the in-memory adapters);
 ``knobly.syntax`` the lossless syntax tree (``parse``); ``knobly.written`` the config as written (the low
 level: ``Processor.load`` returns a ``DocumentGraph`` of editable documents, read further with ``graph.read()`` and
 saved back with ``graph.save(writer)``); ``knobly.rendered`` the rendered tree (``render(graph)``: variables,
@@ -21,8 +21,18 @@ from knobly._api.errors import (
     ReadError,
     SaveError,
 )
-from knobly._api.io import DocumentSource, DocumentWriter, FileWrite, LoadContext
-from knobly._api.kinds import PlaceKind, Severity, StepKind
+from knobly._api.io import (
+    ChangeNotices,
+    DocumentSource,
+    DocumentWriter,
+    FileWrite,
+    LoadContext,
+    NoticeHandle,
+    NoticeTargets,
+    Notify,
+    WatchedSpec,
+)
+from knobly._api.kinds import NoticeKind, PlaceKind, Severity, StepKind
 from knobly._api.limits import PROGRAM_CODE
 from knobly._api.shared import (
     Block,
@@ -44,6 +54,7 @@ __all__ = [
     "PROGRAM_CODE",
     "BadTextError",
     "Block",
+    "ChangeNotices",
     "Collecting",
     "ConfigText",
     "DetachedError",
@@ -60,6 +71,10 @@ __all__ = [
     "Locatable",
     "LocatedDiagnostic",
     "LostUpdateError",
+    "NoticeHandle",
+    "NoticeKind",
+    "NoticeTargets",
+    "Notify",
     "Origin",
     "Override",
     "Place",
@@ -72,6 +87,7 @@ __all__ = [
     "SourceSpan",
     "Step",
     "StepKind",
+    "WatchedSpec",
     "check_lost_updates",
     "memory_source",
     "memory_writer",

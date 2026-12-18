@@ -78,14 +78,6 @@ def _omit(name: str, nature: str) -> bool:
     return nature == "options" or name in ("walk control", "abort signal")
 
 
-# The config watch (spec 6.11) is specified but not built in this binding yet: its slice leaves these out until it lands.
-WATCH_UNBUILT = frozenset({
-    "watch options", "watch", "watcher", "watch event", "loaded event", "unreadable event", "watch event kind",
-    "watch listener", "notice kind", "notify", "watched spec", "notice targets", "notice handle", "change notices",
-    "file notices", "processor.watch", "processor.watch each", "document graph.version",
-})
-
-
 def _omitted_as(name: str, nature: str) -> str:
     return "keyword arguments" if nature == "options" else "none"
 
@@ -124,7 +116,6 @@ LANGUAGE = Language(
     modules={"files": "files", "include": "include"},  # no fetch adapter
     omit=_omit,
     omitted_as=_omitted_as,
-    unbuilt=WATCH_UNBUILT,
     trait_names=_trait_names,
     # ruff's documented order: sort the imports (a lint fix), then format.
     formatter=Formatter(".py", ((*RUFF, "check", "--select", "I", "--fix", *RUFF_CONFIG), (*RUFF, "format", *RUFF_CONFIG))),

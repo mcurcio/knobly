@@ -1110,3 +1110,35 @@ Readings of the build spec (knobly-watch build-spec.md), each chosen as the clos
   (spec 9).
 - **E6, wording.** The processor's schema doc no longer says `load` is its only operation (it has `watch` and
   `watch each`); the change shows in every binding's generated doc comment.
+
+### Python slice (kno-tug.2)
+
+Readings made building the Python watch; each revisable.
+
+- **P1, placed.** The brief put Python's `unbuilt` list in `spec/schema/api.json`; it is the emitter's
+  `WATCH_UNBUILT` in `tools/api/emit_py.py` (E3: a per-language fact, never in the schema). Removed there; the
+  generated tables now show Python's names.
+- **P2, iteration.** `Watch` is a class, not a generator, so `check()` and `close()` work from any thread while
+  another blocks in a step; `iter(watch)` returns a generator over it whose `finally` closes the watch, so `break`,
+  a raise out of the loop or a dropped iterator closes it, as spec 6.11 asks. A side effect: `next(watch)` does not
+  work (a `Watch` is iterable, not an iterator); a program writes `next(iter(watch))` or keeps `iter(watch)`.
+  Closing on a dropped iterator is prompt in CPython (reference counting) and later on other interpreters.
+- **P3, join's timeout.** The schema's `join` has no parameters; Python adds `timeout=None` (contract 6 named it)
+  and, when the watcher has not ended within it, raises `TimeoutError`, as `concurrent.futures.Future.result`
+  does (a `Watcher` has no `is_alive`, so `Thread.join`'s silent return would leave the program unable to tell).
+  `join()` from inside the listener raises `RuntimeError` instead of waiting for itself. The generated docstring
+  stays the schema's (test_api_names refuses a hand-written one), so the timeout is documented in py/README.md and
+  contract 6 only; the schema doc could name it.
+- **P4, check seconds.** The generated signature is `check_seconds: float | None = None`; the binding writes
+  `check_seconds=0.5` (contract 6) and takes `None` as the default too. `bool` is refused (a misuse error) though
+  it is an `int`.
+- **P5, notices.** `file_notices()` treats a move as of interest by either name: renamed into place (its
+  destination, spec 4.4) or away from a name of interest (which is a delete of that name; C++'s `IN_MOVED_FROM` is
+  `finished` too). watchdog's `events_lost` (the platform's queue overflowed) notifies `changed` whatever the name.
+  Opened, closed-without-writing and metadata events are ignored. A missing directory is not watched; any other
+  failure to start raises from `start`, which the watch ignores (spec 4.4).
+- **P6, pin.** The extra pins `watchdog==7.1.1` exactly, as the repo pins `antlr4-python3-runtime`. A stated cost:
+  a program that pins another watchdog cannot install `knobly[watch]` beside it; a range (`>=7,<8`) would be the
+  usual library form. The dev group takes `knobly[watch]` so the real-file tests run in CI.
+- **P7, a watcher's thread** is a daemon (as watchdog's observer threads are), so a watcher never closed does not
+  keep the program alive at exit.
