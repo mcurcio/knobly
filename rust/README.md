@@ -1,18 +1,19 @@
 # knobly for Rust
 
-A Rust crate with no dependencies: the syntax layer, the low level's read side (load, the document graph, the
-expansion) and the rendered tree, with the include extension and a file source. It has the layers TypeScript, Python
+A Rust crate with no dependencies by default: the syntax layer, the low level's read side (load, the document graph,
+the expansion, the watch) and the rendered tree, with the include extension and a file source. The optional cargo
+feature `watch` adds one dependency, [notify](https://crates.io/crates/notify), for the file system's change notices. It has the layers TypeScript, Python
 and C++ have, with the same names in snake_case. The user guide is
 [https://mcurcio.github.io/knobly/](https://mcurcio.github.io/knobly/).
 
 | Module | What it holds |
 |---|---|
 | `knobly::syntax` | `parse`, the lossless syntax tree |
-| `knobly::written` | the low level: `Processor`, `load`, the document graph, its variables and its expansion |
+| `knobly::written` | the low level: `Processor`, `load` and `watch`, the document graph, its variables and its expansion |
 | `knobly::rendered` | `render(&graph)`: the tree after variables, snippets and includes; addresses and `diff` |
-| `knobly::files` | `file_source()`: files on disk |
+| `knobly::files` | `file_source()`: files on disk; `file_notices()` with the feature `watch` |
 | `knobly::extensions` | `include()`: the include extension |
-| `knobly::io` | the `DocumentSource` port and `memory_source` |
+| `knobly::io` | the `DocumentSource` and `ChangeNotices` ports, and `memory_source` |
 
 **Not built yet:** the low level's edits and `save` (spec 6.4 to 6.8; kno-6ae), and a `file_writer`. A graph is
 read-only after `load`.
@@ -75,6 +76,52 @@ fn main() -> Result<(), knobly::Error> {
 }
 ```
 
+## Watching the files
+
+`processor.watch(root, WatchOptions)` returns a `Watch`, an `Iterator<Item = WatchEvent>` that is `Send` (spec 6.11).
+Its first event is the first load; each later `next` looks again through the document source and blocks until the
+state differs from the last event sent. `WatchEvent` is `#[non_exhaustive]`: `Loaded(DocumentGraph)` or
+`Unreadable(ReadError)`, and a `match` keeps a `_` arm. `watch.handle()` gives a `WatchHandle` (`Send + Sync +
+Clone`) whose `check()` looks now and whose `close()` ends the watch, from any thread; dropping the `Watch` closes it.
+Every graph has a `version()`: the SHA-256 of what the source answered its load.
+
+```rust,no_run
+use std::time::Duration;
+use knobly::files::file_source;
+use knobly::written::{Processor, WatchEvent, WatchOptions};
+
+let processor = Processor::new(file_source(), vec![]);
+let options = WatchOptions::new().check_seconds(Duration::from_secs(1));
+for event in processor.watch("app.conf", options)? {
+    match event {
+        WatchEvent::Loaded(graph) => println!("loaded {}", graph.version()),
+        WatchEvent::Unreadable(error) => eprintln!("{error}"),
+        _ => {}
+    }
+}
+# Ok::<(), knobly::Error>(())
+```
+
+`processor.watch_each(root, on_event, WatchOptions)` runs the same loop on one thread of knobly's (`knobly-watch`)
+and calls `on_event` with each event. It returns a `Watcher` with `check()`, `close()` and `join() -> Result<(),
+WatchError>`: a listener that panics ends the watcher, and `join` returns the caught panic as
+`WatchError::Panicked`. `close()` or dropping the `Watcher` from inside the listener only asks; anywhere else, dropping
+it closes the watch and waits for its thread. In this form the source and the notices are called from that thread.
+
+Without notices the watch looks every `check_seconds` (0.5 s by default) and loads a change once two looks in a row
+agree. `WatchOptions::notices` takes a `ChangeNotices` (`knobly::io`), which makes a look come at once;
+`knobly::files::file_notices()`, behind the cargo feature `watch`, gives the file system's own:
+
+```toml
+[dependencies]
+knobly = { git = "https://github.com/mcurcio/knobly", rev = "<commit>", features = ["watch"] }
+```
+
+The feature uses notify 8.2.0, the newest whose `rust-version` is at or below this crate's (1.83): its later patch
+releases need Rust 1.85 or 1.88. A program built with an older Rust resolves it with Cargo's MSRV-aware fallback
+(`CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback`, Cargo 1.84 or later), or pins it with `cargo update -p notify
+--precise 8.2.0` (a stated cost of an optional dependency).
+
 ## Rust-specific choices (proposed, pending the owner)
 
 The spec leaves these open for a binding with UTF-8 strings and error values (binding guide section 3; spec 2.1,
@@ -91,6 +138,8 @@ The spec leaves these open for a binding with UTF-8 strings and error values (bi
 | An extension that panics | Not caught: the panic leaves `load` (spec 5 leaves it to the binding). |
 | Factories | Free functions returning `Arc<dyn Port>`: `files::file_source()`, `io::memory_source(files)`, `extensions::include()` (binding guide rule 3 says `Type::new`; these mirror the other bindings' factory functions). |
 | Iteration | Blocks return `Vec`s; `RenderedBlock::walk()` and `walk_with(descend)` are iterators. |
+| Watch options | A builder, `WatchOptions::new()` and one method per option, so an option added later breaks no program; `check_seconds` is a `Duration`, and a zero one is a misuse error. |
+| Change notices | `ChangeNotices::start` returns `Result<Box<dyn NoticeHandle>, PortError>` (an `Err` is not reported: the watch keeps its clock); `NoticeHandle::close` takes `Box<Self>`, so it runs once; `Notify` is `Arc<dyn Fn(NoticeKind) + Send + Sync>`. A panicking source or notices adapter is not caught, as an extension's is not; in `watch_each` it ends the watcher like a listener's panic. |
 
 ## Building
 
@@ -110,7 +159,9 @@ packaged crate with the generated files in it). From `rust/`:
 ```bash
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
-cargo test                    # tests/api.rs, tests/layers.rs (layer direction), tests/rasl.rs and this README
+cargo test                    # tests/api.rs, tests/layers.rs (layer direction), tests/rasl.rs, tests/watch.rs and this README
+cargo test --features watch   # also tests/file_notices.rs: file_notices on real files
+cargo clippy --all-targets --features watch -- -D warnings
 cargo build --release --manifest-path conformance/Cargo.toml   # the adapter: its own workspace
 python3 conformance/check.py  # every shared case, held to conformance/expected-failures.txt
 ```

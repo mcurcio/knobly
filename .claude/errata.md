@@ -1172,3 +1172,26 @@ Readings and findings of the C++ binding of the watch; each revisable, none the 
   target now links `Threads::Threads`.
 - **C8, not built here.** The guide page "Watching files" and its samples (build spec, Docs) exist in no binding
   yet; a C++ sample waits for that page.
+## 2026-12-18, the watch's Rust slice (kno-tug.4)
+
+Readings of spec 4.4, 6.11 and contract 6 for the Rust binding, each the closest to the approved page; revisable.
+
+- **R1, cost.** notify's patch releases raise its minimum Rust: 8.2.0 needs 1.77, 8.2.1 needs 1.85, 8.2.2 needs 1.88,
+  9.0 needs 1.91. The crate asks for `notify = "8.2.0"` (a caret, not an exact pin) and `Cargo.lock` holds 8.2.0 and
+  notify-types 2.0.0 (resolved with `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback`), so this repo builds on
+  1.83; a program on Rust below 1.85 that resolves afresh must use Cargo's MSRV-aware fallback or `cargo update -p
+  notify --precise 8.2.0` (rust/README.md says so). CI now lints and tests `--features watch`, also on the MSRV.
+- **R2, shape.** The port's failures are Rust values: `ChangeNotices::start` returns `Result<Box<dyn NoticeHandle>,
+  PortError>` (an `Err` is the start that fails, never reported), `NoticeHandle::close` takes `Box<Self>` (runs once),
+  and `Notify` is `Arc<dyn Fn(NoticeKind) + Send + Sync>`. A panicking source or notices adapter is not caught, as a
+  panicking extension is not (rust/README.md); in `watch_each` it ends the watcher with `WatchError::Panicked`, as a
+  listener's panic does. Spec 6.11's "once running, a watch never fails" holds for every `Err` answer.
+- **R3, reading.** Dropping a `Watcher` closes the watch and, outside the listener, waits for knobly's thread (the
+  listener's panic, if any, is then dropped unseen); inside the listener it only closes. `join` from inside the
+  listener is a misuse error. `WatchOptions` is a builder with private fields; `check_seconds` is a `Duration`, and
+  "a finite number above 0" becomes "not zero". `WatchEvent` has `kind()`, the generated `WatchEventKind`.
+- **R4, narrowed.** The Rust graph is read-only (no edits, `set override`, `read ()` or `save`: kno-6ae), so "version
+  fixed at load" and "a set override is not carried" are true by construction; the tests check that each load takes
+  the watch's own overrides. The shared `loads` cases are checked by each loaded graph's `version()` (the recorded
+  answers are internal, and the layer check keeps the include extension out of the crate's own tests); the crate's
+  unit test hashes every answer list of the fixture, the loads' included.

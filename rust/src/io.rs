@@ -1,5 +1,6 @@
-//! Ports (spec 4): where files come from. The core does no I/O: a program supplies a [`DocumentSource`]; knobly
-//! ships [`memory_source`] and, in [`crate::files`], a source over the file system.
+//! Ports (spec 4): where files come from, and what tells a watch they changed. The core does no I/O: a program
+//! supplies a [`DocumentSource`] (and, for a watch, optional [`ChangeNotices`]); knobly ships [`memory_source`] and,
+//! in [`crate::files`], a source over the file system and (with the cargo feature `watch`) its notices.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -56,6 +57,81 @@ pub trait DocumentSource: Send + Sync {
     fn resolve(&self, spec: &str, context: &LoadContext) -> Result<Vec<String>, PortError>;
     /// One resolved path's text.
     fn read(&self, resolved_path: &str) -> Result<String, PortError>;
+}
+
+/// One path spec a load resolved, with the parent path it was resolved against (spec 4.4): what change notices watch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchedSpec {
+    spec: String,
+    parent_path: String,
+}
+
+impl WatchedSpec {
+    /// A spec and the parent path it was resolved against.
+    pub fn new(spec: impl Into<String>, parent_path: impl Into<String>) -> Self {
+        WatchedSpec {
+            spec: spec.into(),
+            parent_path: parent_path.into(),
+        }
+    }
+    /// The path spec as the extension gave it, or the root path as the program gave it.
+    pub fn spec(&self) -> &str {
+        &self.spec
+    }
+    /// The resolved path of the file holding the extension line; empty for the root path.
+    pub fn parent_path(&self) -> &str {
+        &self.parent_path
+    }
+}
+
+/// What the last load asked the document source (spec 4.4): what a [`ChangeNotices`] adapter watches. It may watch
+/// more: a notice for a file of no interest costs the watch one look.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NoticeTargets {
+    reads: Vec<String>,
+    specs: Vec<WatchedSpec>,
+}
+
+impl NoticeTargets {
+    /// Targets from the paths read and the specs resolved.
+    pub fn new(reads: Vec<String>, specs: Vec<WatchedSpec>) -> Self {
+        NoticeTargets { reads, specs }
+    }
+    /// Every resolved path the last load read, failed reads included, in read order.
+    pub fn reads(&self) -> &[String] {
+        &self.reads
+    }
+    /// Every path spec the last load resolved, failed ones included, in resolve order.
+    pub fn specs(&self) -> &[WatchedSpec] {
+        &self.specs
+    }
+}
+
+/// What a change notices adapter calls when something it watches changed, with what it can tell of the change
+/// (spec 4.4): [`NoticeKind::Finished`](crate::NoticeKind::Finished) when a write finished,
+/// [`NoticeKind::Changed`](crate::NoticeKind::Changed) when its writer may still be writing. Callable from any
+/// thread, any number of times, also after its handle is closed (then it does nothing).
+pub type Notify = Arc<dyn Fn(crate::NoticeKind) + Send + Sync>;
+
+/// What [`ChangeNotices::start`] returns: the handle on the notices it began.
+pub trait NoticeHandle: Send {
+    /// Stops the notices this start began. Taking `self` by value, it is called at most once; a notify that comes
+    /// after does nothing.
+    fn close(self: Box<Self>);
+}
+
+/// Change notices (spec 4.4), an optional port of a watch: they tell it that something it watches may have changed,
+/// so it looks at once instead of at its next check. Never the judge of a change: the look through the document
+/// source is. In the callback form of a watch (`watch_each`) they are started and closed on knobly's thread.
+pub trait ChangeNotices: Send + Sync {
+    /// Begins watching what `targets` names, calling `notify` on a change. The watch calls it after each load, starts
+    /// the new notices before it closes the old, and keeps looking every check whatever they do: an `Err` is not
+    /// reported, it only leaves the watch on its clock.
+    fn start(
+        &self,
+        targets: &NoticeTargets,
+        notify: Notify,
+    ) -> Result<Box<dyn NoticeHandle>, PortError>;
 }
 
 /// The files of a memory source or writer: path to text, shared and read live.
