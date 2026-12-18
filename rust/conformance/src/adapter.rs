@@ -18,13 +18,10 @@ use knobly::shared::{
 use knobly::syntax::{self, Syntax};
 use knobly::written::{
     self, DocumentGraph, ExpandedValue, Extension, ExtensionFailure, ExtensionUse, Processor,
-    Resolution, Resolved, SliceOrIndex, Statement, UnreadableExpansion, Variable, WrittenBlock,
-    WrittenValue,
+    Resolution, Resolved, SliceOrIndex, Statement, StatementView, UnreadableExpansion, Variable,
+    VariableView, WrittenBlock, WrittenValue,
 };
-use knobly::{
-    Diagnostic, DiagnosticCode, DiagnosticError, Error, SourcePosition, StatementKind, ValueKind,
-    VariableKind,
-};
+use knobly::{Diagnostic, DiagnosticCode, DiagnosticError, Error, SourcePosition, ValueKind};
 
 /// What the adapter has dumped, by id (an index into `objects`).
 #[allow(dead_code)]
@@ -543,9 +540,10 @@ impl Adapter {
     }
 
     fn variable_place(&mut self, v: &Variable) -> Value {
-        match v.place() {
-            Some(p) if v.kind() != VariableKind::Override => self.place(&p),
-            _ => Value::Null,
+        match v.view() {
+            VariableView::Set(set) => self.place(&set.place()),
+            VariableView::Parameter(p) => self.place(&p.place()),
+            VariableView::Override(_) => Value::Null,
         }
     }
 
@@ -618,22 +616,21 @@ impl Adapter {
         m.insert("kind".into(), s.kind().as_str().into());
         m.insert("place".into(), self.place(&s.place()));
         m.insert("text".into(), s.text().into());
-        match s.kind() {
-            StatementKind::Directive | StatementKind::Extension => {
-                let values = self.written_values(&s.values());
-                m.insert("values".into(), values);
-                let b = s.block().map_or(Value::Null, |b| self.block(&b));
-                m.insert("block".into(), b);
-            }
-            StatementKind::Set | StatementKind::Use => {
-                let values = self.written_values(&s.values());
-                m.insert("values".into(), values);
-            }
-            StatementKind::Snippet => {
-                let b = s.block().map_or(Value::Null, |b| self.block(&b));
-                m.insert("block".into(), b);
-            }
-            _ => {}
+        let (values, block) = match s.view() {
+            StatementView::Directive(d) => (Some(d.values()), Some(d.block())),
+            StatementView::Extension(e) => (Some(e.values()), Some(e.block())),
+            StatementView::Set(l) => (Some(l.values()), None),
+            StatementView::Use(u) => (Some(u.values()), None),
+            StatementView::Snippet(l) => (None, Some(Some(l.block()))),
+            StatementView::Unreadable(_) => (None, None),
+        };
+        if let Some(values) = values {
+            let values = self.written_values(&values);
+            m.insert("values".into(), values);
+        }
+        if let Some(block) = block {
+            let b = block.map_or(Value::Null, |b| self.block(&b));
+            m.insert("block".into(), b);
         }
         Value::Object(m)
     }
@@ -884,12 +881,22 @@ impl Adapter {
             .ok_or("no args")?
             .clone();
         let done: Result<Option<Vec<Obj>>, Error> = match (&target, name.as_str()) {
-            (Obj::Statement(s), "set") => s.set(&config(&args, 0)?).map(|()| None),
+            (Obj::Statement(s), "set") => match s.view() {
+                StatementView::Directive(d) => d.set(&config(&args, 0)?),
+                StatementView::Extension(e) => e.set(&config(&args, 0)?),
+                StatementView::Set(l) => l.set(&config(&args, 0)?),
+                StatementView::Use(u) => u.set(&config(&args, 0)?),
+                _ => return Err(no_member(&name)),
+            }
+            .map(|()| None),
             (Obj::Statement(s), "replace_with_text") => s
                 .replace_with_text(&config(&args, 0)?)
                 .map(|made| Some(made.into_iter().map(Obj::Statement).collect())),
             (Obj::Statement(s), "remove") => s.remove().map(|()| None),
-            (Obj::Statement(s), "rename") => s.rename(name_argument(&args, 0)?).map(|()| None),
+            (Obj::Statement(s), "rename") => match s.view() {
+                StatementView::Directive(d) => d.rename(name_argument(&args, 0)?).map(|()| None),
+                _ => return Err(no_member(&name)),
+            },
             (Obj::Statement(s), "insert_before") => s
                 .insert_before(&config(&args, 0)?)
                 .map(|made| Some(made.into_iter().map(Obj::Statement).collect())),
@@ -901,18 +908,16 @@ impl Adapter {
                 .replace_with_text(&config(&args, 0)?)
                 .map(|made| Some(made.into_iter().map(Obj::Value).collect())),
             (Obj::Value(v), "remove") => v.remove().map(|()| None),
-            (Obj::Variable(v), "set") => {
-                if v.kind() != VariableKind::Set {
-                    return Err(no_member(&name));
-                }
-                v.set(&config(&args, 0)?).map(|()| None)
+            (Obj::Variable(v), "set") => match v.view() {
+                VariableView::Set(set) => set.set(&config(&args, 0)?).map(|()| None),
+                _ => return Err(no_member(&name)),
+            },
+            (Obj::Variable(v), "rename") => match v.view() {
+                VariableView::Set(set) => set.rename(name_argument(&args, 0)?),
+                VariableView::Parameter(p) => p.rename(name_argument(&args, 0)?),
+                VariableView::Override(_) => return Err(no_member(&name)),
             }
-            (Obj::Variable(v), "rename") => {
-                if v.kind() == VariableKind::Override {
-                    return Err(no_member(&name));
-                }
-                v.rename(name_argument(&args, 0)?).map(|()| None)
-            }
+            .map(|()| None),
             (Obj::Block(b), "insert_statements") => {
                 let index = args
                     .first()

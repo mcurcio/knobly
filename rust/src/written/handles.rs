@@ -705,49 +705,231 @@ impl Statement {
         })?;
         Ok(statements(&self.g, made))
     }
-    /// A directive's rename (spec 6.5): its name token; the handle stays. Moves to the directive's typed view in
-    /// slice 3 of kno-6ae.
-    ///
-    /// # Errors
-    /// A bad text error (E2010) only for a document already nested past MAX_NESTING (spec 2.8); nothing changes.
-    ///
-    /// # Panics
-    /// When it is not a directive, or `name` is not one word (a misuse error;
-    /// [`is_directive_name`](crate::written::is_directive_name) checks first).
-    pub fn rename(&self, name: &str) -> Result<(), Error> {
+    /// The statement as its kind's own type, with that kind's reads and edits.
+    pub fn view(&self) -> StatementView {
+        let kind = self.with(|core| core.statements[self.id].kind);
+        let s = self.clone();
+        match kind {
+            StatementKind::Directive => StatementView::Directive(WrittenDirective(s)),
+            StatementKind::Extension => StatementView::Extension(ExtensionLine(s)),
+            StatementKind::Set => StatementView::Set(SetLine(s)),
+            StatementKind::Snippet => StatementView::Snippet(SnippetLine(s)),
+            StatementKind::Use => StatementView::Use(UseLine(s)),
+            StatementKind::Unreadable => StatementView::Unreadable(UnreadableLine(s)),
+        }
+    }
+    /// Panics with a detached error when an edit detached it; the views' `as_statement` checks through it.
+    fn live(&self) -> Statement {
+        self.with(|_| ());
+        self.clone()
+    }
+    /// A directive's rename: its name token; the handle stays. Only [`WrittenDirective`] calls it.
+    fn rename_directive(&self, name: &str) -> Result<(), Error> {
         self.edit(|core| {
-            if core.statements[self.id].kind != StatementKind::Directive {
-                misuse(format!(
-                    "rename(): a {} has no rename (only a directive)",
-                    core.statements[self.id].kind
-                ));
-            }
             check_directive_name(name);
             edits::rename_statement(core, self.id, name)
         })
     }
-    /// Replaces its values with `text`, comments between them included (spec 6.5): a directive's and an extension
-    /// line's values, a set line's or use line's values after its first argument. The empty text removes them (on a
-    /// set line it is refused, E5009). Moves to the kinds' typed views in slice 3 of kno-6ae.
-    ///
-    /// # Errors
-    /// A bad text error for a text that is not values, or that breaks a statement rule; nothing changes.
-    ///
-    /// # Panics
-    /// For a snippet line or an unreadable statement (a misuse error).
-    pub fn set(&self, text: &ConfigText) -> Result<(), Error> {
+    /// Replaces its values with `text`: a directive's and an extension line's values, a set or use line's values after
+    /// its first argument. Only the views of those four kinds call it.
+    fn set_values(&self, text: &ConfigText) -> Result<(), Error> {
         self.edit(|core| {
             let after = match core.statements[self.id].kind {
                 StatementKind::Directive | StatementKind::Extension => {
                     core.statements[self.id].tree.start()
                 }
-                StatementKind::Set | StatementKind::Use => core.first_arg_token(self.id),
-                kind => misuse(format!(
-                    "set(): a {kind} has no set (a directive, an extension, a set or a use line)"
-                )),
+                _ => core.first_arg_token(self.id),
             };
             edits::replace_values(core, self.id, after, text.as_str())
         })
+    }
+}
+
+/// A statement as its kind's own type ([`Statement::view`]): each kind's type has that kind's reads and its edits, so
+/// an edit a kind does not have does not compile. No edit changes a statement's kind, so a view never goes stale.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum StatementView {
+    /// A directive.
+    Directive(WrittenDirective),
+    /// An extension line (`@include "x.conf";`).
+    Extension(ExtensionLine),
+    /// A set line (`@set $name values;`).
+    Set(SetLine),
+    /// A snippet line (`@snippet name $param { body }`).
+    Snippet(SnippetLine),
+    /// A use line (`@use name values;`).
+    Use(UseLine),
+    /// A statement that cannot be read by its text alone.
+    Unreadable(UnreadableLine),
+}
+
+/// A kind's own type over a live handle: equal, hashed and cloned as the handle it wraps. Every member but
+/// `is_detached` panics with a detached error once an edit detached it.
+macro_rules! view {
+    ($(#[$m:meta])* $name:ident($inner:ident), $as:ident) => {
+        $(#[$m])*
+        #[derive(Clone, PartialEq, Eq, Hash)]
+        pub struct $name($inner);
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}({})", stringify!($name), self.0.id)
+            }
+        }
+
+        impl $name {
+            /// Whether an edit detached it.
+            pub fn is_detached(&self) -> bool {
+                self.0.is_detached()
+            }
+            #[doc = concat!("The same object as a [`", stringify!($inner), "`], for the members every kind has.")]
+            pub fn $as(&self) -> $inner {
+                self.0.live()
+            }
+        }
+    };
+}
+
+view!(
+    /// A directive (spec 6.5): its name, values and block; `rename` and `set`.
+    WrittenDirective(Statement),
+    as_statement
+);
+view!(
+    /// A line headed by `@` and a registered extension's name: its name, values and block; `set`. No rename: a new
+    /// name would change its kind.
+    ExtensionLine(Statement),
+    as_statement
+);
+view!(
+    /// A set line, `@set $name values;`: its variable and values; `set`.
+    SetLine(Statement),
+    as_statement
+);
+view!(
+    /// A snippet line, `@snippet name $param... { body }`: its name, parameters and body. No edits of its own.
+    SnippetLine(Statement),
+    as_statement
+);
+view!(
+    /// A use line, `@use name values;`: its snippet's name, its resolutions and values; `set`.
+    UseLine(Statement),
+    as_statement
+);
+view!(
+    /// A statement that cannot be read by its text alone. No reads or edits of its own.
+    UnreadableLine(Statement),
+    as_statement
+);
+
+impl WrittenDirective {
+    /// Its name.
+    pub fn name(&self) -> String {
+        self.0.name()
+    }
+    /// Its values, in order.
+    pub fn values(&self) -> Vec<WrittenValue> {
+        self.0.values()
+    }
+    /// Its block; None when written without one.
+    pub fn block(&self) -> Option<WrittenBlock> {
+        self.0.block()
+    }
+    /// Changes its name token (spec 6.5); the handle stays. No name is reserved.
+    ///
+    /// # Errors
+    /// A bad text error (E2010) only for a document already nested past MAX_NESTING (spec 2.8); nothing changes.
+    ///
+    /// # Panics
+    /// When `name` is not one word (a misuse error; [`is_directive_name`](crate::written::is_directive_name) checks
+    /// first).
+    pub fn rename(&self, name: &str) -> Result<(), Error> {
+        self.0.rename_directive(name)
+    }
+    /// Replaces its values with `text`, comments between them included (spec 6.5); the empty text removes them.
+    ///
+    /// # Errors
+    /// A bad text error for a text that is not values, or that breaks a statement rule; nothing changes.
+    pub fn set(&self, text: &ConfigText) -> Result<(), Error> {
+        self.0.set_values(text)
+    }
+}
+
+impl ExtensionLine {
+    /// The extension's name, without its '@'.
+    pub fn name(&self) -> String {
+        self.0.name()
+    }
+    /// Its values, in order: the extension's.
+    pub fn values(&self) -> Vec<WrittenValue> {
+        self.0.values()
+    }
+    /// Its block; None when written without one.
+    pub fn block(&self) -> Option<WrittenBlock> {
+        self.0.block()
+    }
+    /// Replaces its values with `text`, comments between them included (spec 6.5); the empty text removes them.
+    ///
+    /// # Errors
+    /// A bad text error for a text that is not values, or that breaks a statement rule; nothing changes.
+    pub fn set(&self, text: &ConfigText) -> Result<(), Error> {
+        self.0.set_values(text)
+    }
+}
+
+impl SetLine {
+    /// Its $name, as a set variable.
+    pub fn variable(&self) -> SetVariable {
+        SetVariable(self.0.variable().expect("a set line has a variable"))
+    }
+    /// The values after its $name.
+    pub fn values(&self) -> Vec<WrittenValue> {
+        self.0.values()
+    }
+    /// Replaces the values after its $name (spec 6.5); the line stays a set line.
+    ///
+    /// # Errors
+    /// A bad text error for a text that is not values, an empty one (E5009), or one that breaks a statement rule;
+    /// nothing changes.
+    pub fn set(&self, text: &ConfigText) -> Result<(), Error> {
+        self.0.set_values(text)
+    }
+}
+
+impl SnippetLine {
+    /// The snippet's name.
+    pub fn name(&self) -> String {
+        self.0.name()
+    }
+    /// Its $params, in order.
+    pub fn parameters(&self) -> Vec<Parameter> {
+        self.0.parameters().into_iter().map(Parameter).collect()
+    }
+    /// Its body.
+    pub fn block(&self) -> WrittenBlock {
+        self.0.block().expect("a snippet line has a body")
+    }
+}
+
+impl UseLine {
+    /// The name of the snippet it uses.
+    pub fn snippet_name(&self) -> String {
+        self.0.snippet_name()
+    }
+    /// Which snippet it splices at each copy: one resolution per copy.
+    pub fn snippets(&self) -> Vec<Resolution> {
+        self.0.snippets()
+    }
+    /// Its values, bound to the snippet's parameters by position.
+    pub fn values(&self) -> Vec<WrittenValue> {
+        self.0.values()
+    }
+    /// Replaces the values after the snippet name (spec 6.5).
+    ///
+    /// # Errors
+    /// A bad text error for a text that is not values, or that breaks a statement rule; nothing changes.
+    pub fn set(&self, text: &ConfigText) -> Result<(), Error> {
+        self.0.set_values(text)
     }
 }
 
@@ -978,50 +1160,133 @@ impl Variable {
     pub fn shadowed_at(&self) -> Vec<Resolution> {
         self.wins_where(|r, me| r.shadowed.contains(&me))
     }
-    /// A set variable's or parameter's rename (spec 6.7): its $name token only; references keep theirs and are bound
-    /// again by name. The handle stays. Moves to the kinds' typed views in slice 3 of kno-6ae.
-    ///
-    /// # Errors
-    /// A bad text error (E5002) when it would make a second set of the name in its block; nothing changes.
-    ///
-    /// # Panics
-    /// For an override (a misuse error: `set_override` changes it), or a name that is not a variable name (a misuse
-    /// error; [`is_variable_name`](crate::written::is_variable_name) checks first).
-    pub fn rename(&self, name: &str) -> Result<(), Error> {
-        let mut state = self.g.lock();
-        let kind = state.core.live_variable(self.id).kind;
-        if kind == VariableKind::Override {
-            misuse("rename(): an override has no rename (set_override changes it)".to_string());
+    /// The variable as its kind's own type, with that kind's reads and edits.
+    pub fn view(&self) -> VariableView {
+        let kind = self.with(|core| core.variables[self.id].kind);
+        let v = self.clone();
+        match kind {
+            VariableKind::Set => VariableView::Set(SetVariable(v)),
+            VariableKind::Parameter => VariableView::Parameter(Parameter(v)),
+            VariableKind::Override => VariableView::Override(OverrideVariable(v)),
         }
+    }
+    /// Panics with a detached error when an edit detached it; the views' `as_variable` checks through it.
+    fn live(&self) -> Variable {
+        self.with(|_| ());
+        self.clone()
+    }
+    /// Its $name token's rename; references keep theirs and are bound again by name. Only [`SetVariable`] and
+    /// [`Parameter`] call it.
+    fn rename_variable(&self, name: &str) -> Result<(), Error> {
+        let mut state = self.g.lock();
+        state.core.live_variable(self.id);
         check_variable_name(name);
         let mut core = state.core.clone();
         edits::rename_variable(&mut core, self.id, name)?;
         state.commit(core, None);
         Ok(())
     }
-    /// A set variable's set (spec 6.7): replaces its set line's values, as that line's `set` does. Moves to the set
-    /// variable's typed view in slice 3 of kno-6ae.
-    ///
-    /// # Errors
-    /// A bad text error for a text that is not values, or an empty one (E5009); nothing changes.
-    ///
-    /// # Panics
-    /// For a parameter or an override (a misuse error).
-    pub fn set(&self, text: &ConfigText) -> Result<(), Error> {
+    /// A set variable's line's values, replaced as that line's `set` does. Only [`SetVariable`] calls it.
+    fn set_values(&self, text: &ConfigText) -> Result<(), Error> {
         let mut state = self.g.lock();
-        let node = state.core.live_variable(self.id);
-        if node.kind != VariableKind::Set {
-            misuse(format!(
-                "set(): a {} variable has no set (only a set variable)",
-                node.kind
-            ));
-        }
-        let line = node.line.expect("a set variable has a line");
+        let line = state
+            .core
+            .live_variable(self.id)
+            .line
+            .expect("a set variable has a line");
         let mut core = state.core.clone();
         let after = core.first_arg_token(line);
         edits::replace_values(&mut core, line, after, text.as_str())?;
         state.commit(core, None);
         Ok(())
+    }
+    /// Where its $name is written, for a kind that has one.
+    fn written_place(&self) -> Place {
+        self.place()
+            .expect("a set variable or parameter is written")
+    }
+    /// Its line, for a kind that has one.
+    fn written_line(&self) -> Statement {
+        self.line().expect("a set variable or parameter has a line")
+    }
+}
+
+/// A variable as its kind's own type ([`Variable::view`]): `rename` and `set` exist only on the kinds that have them.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum VariableView {
+    /// A set line's $name.
+    Set(SetVariable),
+    /// A snippet's parameter.
+    Parameter(Parameter),
+    /// An override: no edits (the graph's `set_override` changes it).
+    Override(OverrideVariable),
+}
+
+view!(
+    /// A set line's $name: where it is written and its line; `rename` and `set`. It detaches with its line.
+    SetVariable(Variable),
+    as_variable
+);
+view!(
+    /// A snippet's parameter: where it is written and its snippet line; `rename`. No set: edit a use line's values.
+    Parameter(Variable),
+    as_variable
+);
+view!(
+    /// An override as a variable: no place, no line, no edits (the graph's `set_override` changes it). Never
+    /// detached.
+    OverrideVariable(Variable),
+    as_variable
+);
+
+impl SetVariable {
+    /// Where its $name is written.
+    pub fn place(&self) -> Place {
+        self.0.written_place()
+    }
+    /// Its set line.
+    pub fn line(&self) -> SetLine {
+        SetLine(self.0.written_line())
+    }
+    /// Changes its $name only (spec 6.7): references keep theirs and are bound again by name. The handle stays.
+    ///
+    /// # Errors
+    /// A bad text error (E5002) when it would make a second set of the name in its block; nothing changes.
+    ///
+    /// # Panics
+    /// When `name` is not a variable name (a misuse error; [`is_variable_name`](crate::written::is_variable_name)
+    /// checks first).
+    pub fn rename(&self, name: &str) -> Result<(), Error> {
+        self.0.rename_variable(name)
+    }
+    /// Replaces its set line's values, as that line's `set` does (spec 6.7).
+    ///
+    /// # Errors
+    /// A bad text error for a text that is not values, or an empty one (E5009); nothing changes.
+    pub fn set(&self, text: &ConfigText) -> Result<(), Error> {
+        self.0.set_values(text)
+    }
+}
+
+impl Parameter {
+    /// Where its $name is written in its snippet line.
+    pub fn place(&self) -> Place {
+        self.0.written_place()
+    }
+    /// Its snippet line.
+    pub fn line(&self) -> SnippetLine {
+        SnippetLine(self.0.written_line())
+    }
+    /// Changes its $name only (spec 6.7); the handle stays.
+    ///
+    /// # Errors
+    /// A bad text error (E2010) only for a document already nested past MAX_NESTING (spec 2.8); nothing changes.
+    ///
+    /// # Panics
+    /// When `name` is not a variable name (a misuse error; [`is_variable_name`](crate::written::is_variable_name)
+    /// checks first).
+    pub fn rename(&self, name: &str) -> Result<(), Error> {
+        self.0.rename_variable(name)
     }
 }
 
